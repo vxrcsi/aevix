@@ -78,6 +78,8 @@ local State = {
     Unloaded = false,
     HooksActive = true,
     MenuOpen = true,
+    Minimized = false,
+    MenuKey = Enum.KeyCode.RightShift,
 
     -- ESP
     ESPEnabled = false,
@@ -462,9 +464,14 @@ local Theme = {
     ElementHover = Color3.fromRGB(34, 34, 46),
     Border = Color3.fromRGB(44, 42, 58),
     Accent = Color3.fromRGB(148, 86, 255),
+    Danger = Color3.fromRGB(220, 75, 95),
     Text = Color3.fromRGB(242, 242, 248),
     SubText = Color3.fromRGB(150, 148, 168),
 }
+
+local FULL_SIZE = UDim2.new(0, 580, 0, 380)
+local FULL_POS = UDim2.new(0.5, -290, 0.5, -190)
+local MIN_SIZE = UDim2.new(0, 220, 0, 36)
 
 local function makeCorner(parent, radius)
     local c = Instance.new("UICorner")
@@ -485,7 +492,7 @@ end
 function AevixUI:CreateWindow(options)
     options = options or {}
     local titleText = options.Title or "aevix"
-    local toggleKey = options.ToggleKey or Enum.KeyCode.RightShift
+    local toggleKey = options.ToggleKey or State.MenuKey
 
     local guiParent = (typeof(gethui) == "function" and gethui())
         or game:GetService("CoreGui")
@@ -506,8 +513,8 @@ function AevixUI:CreateWindow(options)
 
     local main = Instance.new("Frame")
     main.Name = "Main"
-    main.Size = UDim2.new(0, 580, 0, 380)
-    main.Position = UDim2.new(0.5, -290, 0.5, -190)
+    main.Size = FULL_SIZE
+    main.Position = FULL_POS
     main.BackgroundColor3 = Theme.Background
     main.BorderSizePixel = 0
     main.ClipsDescendants = true
@@ -573,14 +580,6 @@ function AevixUI:CreateWindow(options)
         end
     end))
 
-    -- Toggle Keybind
-    addConnection(UserInputService.InputBegan:Connect(function(input, gp)
-        if not gp and input.KeyCode == toggleKey then
-            State.MenuOpen = not State.MenuOpen
-            main.Visible = State.MenuOpen
-        end
-    end))
-
     -- Left Sidebar (Tabs aligned neatly inside left panel)
     local sidebar = Instance.new("Frame")
     sidebar.Name = "Sidebar"
@@ -622,11 +621,81 @@ function AevixUI:CreateWindow(options)
     contentArea.ZIndex = 2
     contentArea.Parent = main
 
+    -- Bottom-Right Minimize Button
+    local minimizeBtn = Instance.new("TextButton")
+    minimizeBtn.Name = "MinimizeButton"
+    minimizeBtn.Size = UDim2.new(0, 26, 0, 22)
+    minimizeBtn.Position = UDim2.new(1, -32, 1, -28)
+    minimizeBtn.BackgroundColor3 = Theme.Element
+    minimizeBtn.Text = "—"
+    minimizeBtn.TextColor3 = Theme.Text
+    minimizeBtn.Font = Enum.Font.GothamBold
+    minimizeBtn.TextSize = 13
+    minimizeBtn.AutoButtonColor = false
+    minimizeBtn.ZIndex = 10
+    minimizeBtn.Parent = main
+    makeCorner(minimizeBtn, 5)
+    makeStroke(minimizeBtn, Theme.Border, 1)
+
+    local function applyMinimizedState(minimized)
+        State.Minimized = minimized
+        if minimized then
+            sidebar.Visible = false
+            contentArea.Visible = false
+            header.Size = UDim2.new(1, 0, 1, 0)
+            headerDivider.Visible = false
+            titleLabel.Size = UDim2.new(1, -50, 1, 0)
+            titleLabel.Position = UDim2.new(0, 12, 0, 0)
+            titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+            minimizeBtn.Text = "+"
+            minimizeBtn.Size = UDim2.new(0, 26, 0, 22)
+            minimizeBtn.Position = UDim2.new(1, -32, 0.5, -11)
+            TweenService:Create(main, TweenInfo.new(0.16), { Size = MIN_SIZE }):Play()
+        else
+            TweenService:Create(main, TweenInfo.new(0.16), { Size = FULL_SIZE }):Play()
+            header.Size = UDim2.new(1, 0, 0, 42)
+            headerDivider.Visible = true
+            titleLabel.Size = UDim2.new(0, 180, 1, 0)
+            titleLabel.Position = UDim2.new(1, -196, 0, 0)
+            titleLabel.TextXAlignment = Enum.TextXAlignment.Right
+            minimizeBtn.Text = "—"
+            minimizeBtn.Size = UDim2.new(0, 26, 0, 22)
+            minimizeBtn.Position = UDim2.new(1, -32, 1, -28)
+            sidebar.Visible = true
+            contentArea.Visible = true
+        end
+    end
+
+    minimizeBtn.MouseButton1Click:Connect(function()
+        applyMinimizedState(not State.Minimized)
+    end)
+
+    -- Toggle Keybind
+    addConnection(UserInputService.InputBegan:Connect(function(input, gp)
+        if not gp and input.KeyCode == State.MenuKey then
+            State.MenuOpen = not State.MenuOpen
+            main.Visible = State.MenuOpen
+        end
+    end))
+
     local WindowObj = {
         Tabs = {},
         ActiveTab = nil,
         ScreenGui = screenGui,
         MainFrame = main,
+        SetMinimized = applyMinimizedState,
+        ResetPosition = function()
+            main.Position = FULL_POS
+            if State.Minimized then
+                applyMinimizedState(false)
+            else
+                main.Size = FULL_SIZE
+            end
+        end,
+        SetVisible = function(vis)
+            State.MenuOpen = not not vis
+            main.Visible = State.MenuOpen
+        end,
     }
 
     function WindowObj:AddTab(tabName)
@@ -675,7 +744,7 @@ function AevixUI:CreateWindow(options)
 
         local pagePad = Instance.new("UIPadding")
         pagePad.PaddingTop = UDim.new(0, 12)
-        pagePad.PaddingBottom = UDim.new(0, 12)
+        pagePad.PaddingBottom = UDim.new(0, 42)
         pagePad.PaddingLeft = UDim.new(0, 14)
         pagePad.PaddingRight = UDim.new(0, 14)
         pagePad.Parent = page
@@ -718,6 +787,30 @@ function AevixUI:CreateWindow(options)
             lbl.TextSize = 11
             lbl.TextXAlignment = Enum.TextXAlignment.Left
             lbl.Parent = page
+        end
+
+        function TabAPI:AddButton(label, callback, isDanger)
+            local btn = Instance.new("TextButton")
+            btn.Size = UDim2.new(1, 0, 0, 34)
+            btn.BackgroundColor3 = isDanger and Theme.Danger or Theme.Element
+            btn.BackgroundTransparency = isDanger and 0.15 or 0
+            btn.BorderSizePixel = 0
+            btn.Text = label
+            btn.TextColor3 = Theme.Text
+            btn.Font = Enum.Font.GothamMedium
+            btn.TextSize = 13
+            btn.AutoButtonColor = false
+            btn.Parent = page
+            makeCorner(btn, 6)
+            if isDanger then
+                makeStroke(btn, Theme.Danger, 1)
+            end
+
+            btn.MouseButton1Click:Connect(function()
+                if callback then
+                    callback()
+                end
+            end)
         end
 
         function TabAPI:AddToggle(label, default, callback)
@@ -901,10 +994,35 @@ function AevixUI:CreateWindow(options)
     return WindowObj
 end
 
+--// Unload Cleanup
+local function unloadAevix()
+    State.Unloaded = true
+    State.HooksActive = false
+    for _, conn in ipairs(Runtime.Connections) do
+        pcall(function()
+            conn:Disconnect()
+        end)
+    end
+    table.clear(Runtime.Connections)
+    if Runtime.Window then
+        pcall(function()
+            Runtime.Window:Destroy()
+        end)
+        Runtime.Window = nil
+    end
+    if typeof(getgenv) == "function" and getgenv().__aevixUnload == unloadAevix then
+        getgenv().__aevixUnload = nil
+    end
+end
+
+if typeof(getgenv) == "function" then
+    getgenv().__aevixUnload = unloadAevix
+end
+
 --// Initialize aevix UI & Bind Controls
 local Window = AevixUI:CreateWindow({
     Title = "aevix",
-    ToggleKey = Enum.KeyCode.RightShift,
+    ToggleKey = State.MenuKey,
 })
 Runtime.Window = Window
 
@@ -969,24 +1087,37 @@ MiscTab:AddToggle("No Smoke", State.NoSmoke, function(v)
 end)
 MiscTab:AddToggle("Fullbright", State.Fullbright, function(v) State.Fullbright = v end)
 
---// Unload Cleanup
-local function unloadAevix()
-    State.Unloaded = true
-    State.HooksActive = false
-    for _, conn in ipairs(Runtime.Connections) do
-        pcall(function()
-            conn:Disconnect()
-        end)
+local SettingsTab = Window:AddTab("Settings")
+SettingsTab:AddSection("Menu & Window")
+SettingsTab:AddToggle("Menu Cursor", State.MenuCursorEnabled, function(v) State.MenuCursorEnabled = v end)
+SettingsTab:AddDropdown("Toggle Key", { "RightShift", "Insert", "F8", "Home" }, "RightShift", function(selected)
+    local map = {
+        RightShift = Enum.KeyCode.RightShift,
+        Insert = Enum.KeyCode.Insert,
+        F8 = Enum.KeyCode.F8,
+        Home = Enum.KeyCode.Home,
+    }
+    if map[selected] then
+        State.MenuKey = map[selected]
     end
-    table.clear(Runtime.Connections)
-    if Runtime.Window then
-        pcall(function()
-            Runtime.Window:Destroy()
-        end)
-        Runtime.Window = nil
-    end
-end
+end)
+SettingsTab:AddButton("Reset Window Position", function()
+    Window.ResetPosition()
+end)
 
-if typeof(getgenv) == "function" then
-    getgenv().__aevixUnload = unloadAevix
-end
+SettingsTab:AddSection("Cleanup & Script")
+SettingsTab:AddButton("Clear Active Smokes", function()
+    clearActiveSmokes()
+end)
+SettingsTab:AddButton("Reset Visual Toggles", function()
+    State.ESPEnabled = false
+    State.EnemyChamsEnabled = false
+    State.TeamChamsEnabled = false
+    State.FOVEnabled = false
+    State.ThirdPersonEnabled = false
+    State.Fullbright = false
+    State.NoSmoke = false
+end)
+SettingsTab:AddButton("Unload Script", function()
+    unloadAevix()
+end, true)
