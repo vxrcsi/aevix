@@ -90,14 +90,14 @@ local State = {
     ESPFOWSpawn = false,
     ESPZombies = false,
     ESPBox = true,
-    ESPBoxStyle = "Corner", -- "Corner" | "Full"
+    ESPBoxStyle = "Corner",
     ESPName = true,
     ESPHealth = true,
     ESPDistance = true,
     ESPWeapon = true,
     ESPHeadDot = false,
     ESPTracers = false,
-    ESPTracerOrigin = "Bottom", -- "Bottom" | "Center" | "Top"
+    ESPTracerOrigin = "Bottom",
     ESPSkeleton = false,
     ESPOffscreenArrows = false,
     ESPArrowRadius = 190,
@@ -115,16 +115,16 @@ local State = {
 
     -- Aimbot
     AimbotEnabled = false,
-    AimbotMethod = "Camera CFrame", -- "Camera CFrame" | "Mouse (mousemoverel)"
-    AimbotKeyMode = "Hold Right Click", -- "Hold Right Click" | "Hold Left Click" | "Custom Key" | "Always On"
+    AimbotMethod = "Camera CFrame",
+    AimbotKeyMode = "Hold Right Click",
     AimbotKey = Enum.KeyCode.E,
-    AimbotTargetPart = "Head", -- "Head" | "UpperTorso" | "HumanoidRootPart" | "Closest"
+    AimbotTargetPart = "Head",
     AimbotTeamCheck = true,
     AimbotVisibleCheck = true,
     AimbotMultiPoint = true,
     AimbotBodyFallback = true,
     AimbotWallbang = false,
-    AimbotWallbangMode = "Any Damage", -- "Any Damage" | "Lethal Only"
+    AimbotWallbangMode = "Any Damage",
     AimbotTargetZombies = false,
     AimbotFOV = 160,
     AimbotShowFOV = true,
@@ -141,7 +141,7 @@ local State = {
     SilentAimMultiPoint = true,
     SilentAimBodyFallback = true,
     SilentAimWallbang = false,
-    SilentAimWallbangMode = "Any Damage", -- "Any Damage" | "Lethal Only"
+    SilentAimWallbangMode = "Any Damage",
     SilentAimTargetZombies = false,
     SilentAimFOV = 140,
     SilentAimShowFOV = false,
@@ -157,12 +157,12 @@ local State = {
     NoSmoke = false,
     TriggerbotEnabled = false,
     TriggerWithSilent = false,
-    TriggerbotKeyMode = "Always On", -- "Always On" | "Hold Key" | "Toggle Key" | "Hold Right Click"
+    TriggerbotKeyMode = "Always On",
     TriggerbotKey = Enum.KeyCode.X,
     TriggerbotDelayMs = 35,
     TriggerbotTeamCheck = true,
     TriggerbotWallbang = false,
-    TriggerbotWallbangMode = "Lethal Only", -- "Any Damage" | "Lethal Only"
+    TriggerbotWallbangMode = "Lethal Only",
     TriggerbotZombies = false,
 
     -- Movement
@@ -318,106 +318,6 @@ local function isFiniteVector3(v)
         and isFiniteNumber(v.Z)
 end
 
-local function fireDataControllerListeners(key, value)
-    if not DataController or type(DataController.CreateListener) ~= "function" then
-        return 0
-    end
-    if type(debug) ~= "table" or type(debug.getupvalue) ~= "function" then
-        return 0
-    end
-    local ok, listenerMap = pcall(debug.getupvalue, DataController.CreateListener, 2)
-    if not ok or type(listenerMap) ~= "table" then
-        return 0
-    end
-    local playerMap = listenerMap[LocalPlayer]
-    if type(playerMap) ~= "table" then
-        return 0
-    end
-    local keyListeners = playerMap[key]
-    if type(keyListeners) ~= "table" then
-        return 0
-    end
-    local fired = 0
-    for _, cb in pairs(keyListeners) do
-        if type(cb) == "function" then
-            fired += 1
-            task.defer(function()
-                pcall(cb, value)
-            end)
-        end
-    end
-    return fired
-end
-
-local function isLocalPlayerOwnerRef(owner)
-    if owner == nil then
-        return nil
-    end
-    if typeof(owner) == "Instance" then
-        return owner == LocalPlayer
-    end
-    if type(owner) == "number" then
-        return LocalPlayer ~= nil and owner == LocalPlayer.UserId
-    end
-    if type(owner) == "string" then
-        if owner == "" then
-            return nil
-        end
-        return LocalPlayer ~= nil and (owner == LocalPlayer.Name or owner == tostring(LocalPlayer.UserId))
-    end
-    return false
-end
-
-local function isOwnWeaponSpawn(itemData)
-    if not State.SkinOwnWeaponsOnly then
-        return true
-    end
-    if type(itemData) ~= "table" then
-        return false
-    end
-
-    local ownerCheck = isLocalPlayerOwnerRef(itemData.OriginalOwner)
-    if ownerCheck ~= nil then
-        return ownerCheck
-    end
-
-    if (os.clock() - (Runtime.LastPickupAt or 0)) <= 1.5 then
-        return false
-    end
-
-    local itemId = itemData._id
-    local skinName = itemData.skin
-    if type(itemId) == "string"
-        and itemId ~= ""
-        and itemId ~= "Stock"
-        and itemId ~= "Default"
-        and string.sub(itemId, 1, 6) ~= "aevix_"
-        and type(skinName) == "string"
-        and skinName ~= ""
-        and skinName ~= "Stock"
-        and skinName ~= "Vanilla"
-        and skinName ~= "Default"
-        and DataController
-        and type(DataController.Get) == "function"
-    then
-        local okInv, inv = pcall(DataController.Get, LocalPlayer, "Inventory")
-        if okInv and type(inv) == "table" and next(inv) ~= nil then
-            for _, entry in pairs(inv) do
-                if type(entry) == "table"
-                    and type(entry._id) == "string"
-                    and string.sub(entry._id, 1, 6) ~= "aevix_"
-                    and entry._id == itemId
-                then
-                    return true
-                end
-            end
-            return false
-        end
-    end
-
-    return true
-end
-
 local function isDeathmatch()
     return Workspace:GetAttribute("Gamemode") == "Deathmatch"
 end
@@ -528,308 +428,6 @@ local function getModelHealth(model, participant)
     return math.clamp(hp, 0, maxHp), maxHp
 end
 
-local function getEquippedWeaponLabel(model, participant)
-    local attrs = { "EquippedWeapon", "CurrentWeapon", "WeaponName", "Weapon" }
-    for _, attr in ipairs(attrs) do
-        local v = (model and model:GetAttribute(attr)) or (participant and participant:GetAttribute(attr))
-        if type(v) == "string" and v ~= "" then
-            return v
-        end
-    end
-    if model then
-        for _, child in ipairs(model:GetChildren()) do
-            if child:IsA("Tool") or child:GetAttribute("WeaponType") ~= nil then
-                return child.Name
-            end
-        end
-    end
-    return nil
-end
-
-local function resolveParticipantCharacter(participant)
-    if not participant then
-        return nil, false
-    end
-    local char = nil
-    if Participants and Participants.Character then
-        local ok, res = pcall(Participants.Character, participant)
-        if ok and res then
-            char = res
-        end
-    end
-    if not char and participant:IsA("Player") then
-        char = participant.Character
-    end
-    if not char then
-        local chars = Workspace:FindFirstChild("Characters")
-        if chars then
-            local pname = Participants and Participants.Name and Participants.Name(participant) or participant.Name
-            char = chars:FindFirstChild(pname)
-            if not char and participant:GetAttribute("CombatantId") ~= nil then
-                local cid = participant:GetAttribute("CombatantId")
-                for _, c in ipairs(chars:GetChildren()) do
-                    if c:IsA("Model") and c:GetAttribute("CombatantId") == cid then
-                        char = c
-                        break
-                    end
-                end
-            end
-        end
-    end
-    if isModelActiveInWorld(char) then
-        return char, false
-    end
-    if State.ESPShowPVS then
-        local pvs = ReplicatedStorage:FindFirstChild("_PVS_CulledCharacters")
-        if pvs then
-            local pname = Participants and Participants.Name and Participants.Name(participant) or participant.Name
-            local culled = pvs:FindFirstChild(pname)
-            if not culled and participant:GetAttribute("CombatantId") ~= nil then
-                local cid = participant:GetAttribute("CombatantId")
-                for _, c in ipairs(pvs:GetChildren()) do
-                    if c:IsA("Model") and c:GetAttribute("CombatantId") == cid then
-                        culled = c
-                        break
-                    end
-                end
-            end
-            if culled then
-                return culled, true
-            end
-        end
-    end
-    return nil, false
-end
-
---// Wallcheck Helpers
-local function buildRayIgnoreList(extraModel)
-    local ignore = {}
-    if GetRayIgnore then
-        local ok, list = pcall(GetRayIgnore)
-        if ok and type(list) == "table" then
-            ignore = list
-        end
-    end
-    if #ignore == 0 then
-        local cam = Workspace.CurrentCamera
-        if cam then
-            table.insert(ignore, cam)
-        end
-        local debris = Workspace:FindFirstChild("Debris")
-        if debris then
-            table.insert(ignore, debris)
-        end
-        local map = Workspace:FindFirstChild("Map")
-        if map then
-            for _, folderName in ipairs({ "Cameras", "Barriers", "Ambience" }) do
-                local f = map:FindFirstChild(folderName)
-                if f then
-                    table.insert(ignore, f)
-                end
-            end
-            local zones = map:FindFirstChild("Zones")
-            if zones then
-                for _, zName in ipairs({ "Spawns", "Sites" }) do
-                    local z = zones:FindFirstChild(zName)
-                    if z then
-                        table.insert(ignore, z)
-                    end
-                end
-            end
-        end
-        local lc = getLocalCharacterModel()
-        if lc then
-            table.insert(ignore, lc)
-        end
-    end
-    local shells = Workspace:FindFirstChild("HordeShells")
-    if shells and extraModel and not extraModel:IsDescendantOf(shells) then
-        table.insert(ignore, shells)
-    end
-    return ignore
-end
-
-local function isPartTransparentOrAccessory(part)
-    if not part then
-        return true
-    end
-    if part:FindFirstAncestorWhichIsA("Accessory") ~= nil then
-        return true
-    end
-    if part:HasTag("CharacterAccessory") then
-        return true
-    end
-    if part.Name == "CollisionCapsule" or part.Name == "HumanoidRootPart" then
-        return true
-    end
-    return false
-end
-
-local function isPositionVisible(origin, targetPos, targetModel)
-    if not (isFiniteVector3(origin) and isFiniteVector3(targetPos)) then
-        return false
-    end
-    local delta = targetPos - origin
-    local dist = delta.Magnitude
-    if dist < 0.05 then
-        return true
-    end
-
-    local filter = buildRayIgnoreList(targetModel)
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.IgnoreWater = true
-    params.CollisionGroup = "Bullet"
-    params.FilterDescendantsInstances = filter
-
-    local curOrigin = origin
-    local dir = delta.Unit
-    local remaining = dist
-
-    for _ = 1, 8 do
-        if remaining <= 0.05 then
-            return true
-        end
-        local result = Workspace:Raycast(curOrigin, dir * remaining, params)
-        if not result then
-            return true
-        end
-        local hitPart = result.Instance
-        if targetModel and hitPart:IsDescendantOf(targetModel) then
-            return true
-        end
-        if isPartTransparentOrAccessory(hitPart) or not hitPart.CanCollide and hitPart.Transparency >= 0.9 then
-            table.insert(filter, hitPart)
-            params.FilterDescendantsInstances = filter
-            local step = (result.Position - curOrigin).Magnitude + 0.02
-            remaining = remaining - step
-            curOrigin = result.Position + dir * 0.02
-        else
-            return false
-        end
-    end
-    return false
-end
-
---// Wallbang & Weapon Property Helpers
-local function getCurrentWeaponWallbangInfo()
-    local eq = nil
-    if InventoryController and type(InventoryController.peekCurrentEquippedForMovement) == "function" then
-        local ok, res = pcall(InventoryController.peekCurrentEquippedForMovement)
-        if ok then
-            eq = res
-        end
-    end
-    local props = eq and eq.Properties
-    if not props and eq and type(eq.Name) == "string" and GetWeaponProperties then
-        local ok, p = pcall(GetWeaponProperties, eq.Name)
-        if ok then
-            props = p
-        end
-    end
-    if type(props) ~= "table" then
-        return nil
-    end
-    return {
-        Penetration = tonumber(props.Penetration) or 0,
-        Range = tonumber(props.Range) or 1200,
-        WallbangMultiplier = tonumber(props.WallbangMultiplier) or 0.75,
-        RangeModifier = tonumber(props.RangeModifier) or 0.98,
-        ArmorPenetration = tonumber(props.ArmorPenetration) or 0.75,
-        DamagePerPart = type(props.DamagePerPart) == "table" and props.DamagePerPart or nil,
-    }
-end
-
-local function partToDamageGroup(partName)
-    if partName == "Head" then
-        return "Head"
-    elseif partName == "UpperTorso" or partName == "LowerTorso" or partName == "Torso" or partName == "HumanoidRootPart" then
-        return "Torso"
-    elseif partName and (string.find(partName, "Leg", 1, true) or string.find(partName, "Foot", 1, true)) then
-        return "Legs"
-    end
-    return "Arms"
-end
-
-local function estimateHitDamage(weaponInfo, partName, dist, wallCount, targetModel, targetParticipant)
-    local dmgTable = weaponInfo and weaponInfo.DamagePerPart
-    local group = partToDamageGroup(partName)
-    local baseDmg = (dmgTable and (dmgTable[group] or dmgTable.Torso)) or (group == "Head" and 100 or 35)
-    local rangeFalloff = (weaponInfo and weaponInfo.RangeModifier or 0.98) ^ (dist / 100)
-    local wbScale = (wallCount > 0) and ((weaponInfo and weaponInfo.WallbangMultiplier or 0.75) ^ wallCount) or 1
-    local est = baseDmg * rangeFalloff * wbScale
-    local armor = (targetModel and targetModel:GetAttribute("Armor")) or (targetParticipant and targetParticipant:GetAttribute("Armor"))
-    if type(armor) == "number" and armor > 0 and (group == "Head" or group == "Torso") then
-        local hasHelmet = (targetModel and targetModel:GetAttribute("Helmet")) or (targetParticipant and targetParticipant:GetAttribute("Helmet"))
-        if group ~= "Head" or hasHelmet ~= false then
-            est = est * math.clamp(weaponInfo and weaponInfo.ArmorPenetration or 0.75, 0.35, 1)
-        end
-    end
-    return est
-end
-
-local function evaluateShotToPart(origin, targetPos, targetModel, partName, targetParticipant, allowWallbang, wallbangMode)
-    if not (isFiniteVector3(origin) and isFiniteVector3(targetPos) and targetModel) then
-        return false, false, 0, false
-    end
-    if isPositionVisible(origin, targetPos, targetModel) then
-        local dist = (targetPos - origin).Magnitude
-        local wInfo = getCurrentWeaponWallbangInfo()
-        local dmg = estimateHitDamage(wInfo, partName, dist, 0, targetModel, targetParticipant)
-        local hp = select(1, getModelHealth(targetModel, targetParticipant))
-        return true, false, dmg, dmg >= hp
-    end
-    if not allowWallbang or not RaycastMod or type(RaycastMod.castThroughDistance) ~= "function" then
-        return false, false, 0, false
-    end
-
-    local wInfo = getCurrentWeaponWallbangInfo()
-    local pen = wInfo and wInfo.Penetration or 0
-    local maxRange = wInfo and wInfo.Range or 1200
-    local delta = targetPos - origin
-    local dist = delta.Magnitude
-    if pen <= 0 or dist < 0.1 or dist > maxRange then
-        return false, false, 0, false
-    end
-
-    local ignore = buildRayIgnoreList(nil)
-    local rawHits = RaycastMod.castThroughDistance(origin, delta.Unit * math.min(dist + 2, maxRange), pen, ignore)
-    if type(rawHits) ~= "table" or #rawHits == 0 then
-        return false, false, 0, false
-    end
-
-    local wallCount = 0
-    local lastWall = nil
-    local reachedTarget = false
-    local hitPartName = partName
-
-    for _, h in ipairs(rawHits) do
-        local inst = h.instance
-        if inst then
-            if inst:IsDescendantOf(targetModel) then
-                reachedTarget = true
-                hitPartName = inst.Name
-                break
-            elseif inst ~= lastWall and not isPartTransparentOrAccessory(inst) then
-                lastWall = inst
-                wallCount = wallCount + 1
-            end
-        end
-    end
-
-    if not reachedTarget then
-        return false, false, 0, false
-    end
-
-    local estDmg = estimateHitDamage(wInfo, hitPartName, dist, math.max(1, wallCount), targetModel, targetParticipant)
-    local hp = select(1, getModelHealth(targetModel, targetParticipant))
-    local isLethal = estDmg >= hp
-    if wallbangMode == "Lethal Only" and not isLethal then
-        return false, true, estDmg, false
-    end
-    return estDmg >= 1, true, estDmg, isLethal
-end
-
 --// Smoke Helper
 local function clearActiveSmokes()
     if CreateVoxelSmoke and type(CreateVoxelSmoke.DestroyAll) == "function" then
@@ -851,57 +449,6 @@ local function clearActiveSmokes()
             end
         end
     end
-end
-
---// Collect Target Candidates
-local function collectTargets(includeTeammates, includeZombies, allowPVS)
-    local out = {}
-    local cam = Workspace.CurrentCamera
-    local camPos = cam and cam.CFrame.Position
-
-    local allParticipants = {}
-    if Participants and Participants.GetAll then
-        local ok, list = pcall(Participants.GetAll)
-        if ok and type(list) == "table" then
-            allParticipants = list
-        end
-    else
-        allParticipants = Players:GetPlayers()
-    end
-
-    for _, p in ipairs(allParticipants) do
-        if p ~= LocalPlayer then
-            local alive = p:GetAttribute("Dead") ~= true
-            if alive and Participants and Participants.IsAlive then
-                local ok, res = pcall(Participants.IsAlive, p)
-                if ok then
-                    alive = res
-                end
-            end
-            if alive then
-                local enemy = isEnemyParticipant(p)
-                if enemy or includeTeammates then
-                    local model, isPVS = resolveParticipantCharacter(p)
-                    if model and ((not isPVS and isModelActiveInWorld(model)) or (allowPVS and isPVS and isModelAlive(model))) then
-                        local root = getRootPart(model)
-                        if root and isFiniteVector3(root.Position) then
-                            local dist = camPos and (root.Position - camPos).Magnitude or 0
-                            table.insert(out, {
-                                participant = p,
-                                model = model,
-                                root = root,
-                                isPVS = isPVS,
-                                isEnemy = enemy,
-                                distance = dist,
-                            })
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    return out
 end
 
 --// Custom Purple UI Library (aevix)
@@ -952,6 +499,7 @@ function AevixUI:CreateWindow(options)
     local screenGui = Instance.new("ScreenGui")
     screenGui.Name = "aevix_UI"
     screenGui.ResetOnSpawn = false
+    screenGui.IgnoreGuiInset = true
     screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     screenGui.Parent = guiParent
     Runtime.ScreenGui = screenGui
@@ -962,6 +510,7 @@ function AevixUI:CreateWindow(options)
     main.Position = UDim2.new(0.5, -290, 0.5, -190)
     main.BackgroundColor3 = Theme.Background
     main.BorderSizePixel = 0
+    main.ClipsDescendants = true
     main.Parent = screenGui
     makeCorner(main, 8)
     makeStroke(main, Theme.Border, 1)
@@ -970,23 +519,18 @@ function AevixUI:CreateWindow(options)
     local header = Instance.new("Frame")
     header.Name = "Header"
     header.Size = UDim2.new(1, 0, 0, 42)
+    header.Position = UDim2.new(0, 0, 0, 0)
     header.BackgroundColor3 = Theme.Header
     header.BorderSizePixel = 0
+    header.ZIndex = 2
     header.Parent = main
-    makeCorner(header, 8)
-
-    local headerCover = Instance.new("Frame")
-    headerCover.Size = UDim2.new(1, 0, 0, 10)
-    headerCover.Position = UDim2.new(0, 0, 1, -10)
-    headerCover.BackgroundColor3 = Theme.Header
-    headerCover.BorderSizePixel = 0
-    headerCover.Parent = header
 
     local headerDivider = Instance.new("Frame")
     headerDivider.Size = UDim2.new(1, 0, 0, 1)
-    headerDivider.Position = UDim2.new(0, 0, 1, 0)
+    headerDivider.Position = UDim2.new(0, 0, 1, -1)
     headerDivider.BackgroundColor3 = Theme.Border
     headerDivider.BorderSizePixel = 0
+    headerDivider.ZIndex = 3
     headerDivider.Parent = header
 
     -- Title in Top Right
@@ -1000,6 +544,7 @@ function AevixUI:CreateWindow(options)
     titleLabel.Font = Enum.Font.GothamBold
     titleLabel.TextSize = 18
     titleLabel.TextXAlignment = Enum.TextXAlignment.Right
+    titleLabel.ZIndex = 3
     titleLabel.Parent = header
 
     -- Draggable Window
@@ -1036,21 +581,23 @@ function AevixUI:CreateWindow(options)
         end
     end))
 
-    -- Left Sidebar (Horizontal tabs stacked on the left)
+    -- Left Sidebar (Tabs aligned neatly inside left panel)
     local sidebar = Instance.new("Frame")
     sidebar.Name = "Sidebar"
-    sidebar.Size = UDim2.new(0, 145, 1, -43)
-    sidebar.Position = UDim2.new(0, 0, 0, 43)
+    sidebar.Size = UDim2.new(0, 145, 1, -42)
+    sidebar.Position = UDim2.new(0, 0, 0, 42)
     sidebar.BackgroundColor3 = Theme.Sidebar
     sidebar.BorderSizePixel = 0
+    sidebar.ClipsDescendants = true
+    sidebar.ZIndex = 2
     sidebar.Parent = main
-    makeCorner(sidebar, 8)
 
     local sideDivider = Instance.new("Frame")
     sideDivider.Size = UDim2.new(0, 1, 1, 0)
-    sideDivider.Position = UDim2.new(1, 0, 0, 0)
+    sideDivider.Position = UDim2.new(1, -1, 0, 0)
     sideDivider.BackgroundColor3 = Theme.Border
     sideDivider.BorderSizePixel = 0
+    sideDivider.ZIndex = 3
     sideDivider.Parent = sidebar
 
     local tabListLayout = Instance.new("UIListLayout")
@@ -1059,17 +606,20 @@ function AevixUI:CreateWindow(options)
     tabListLayout.Parent = sidebar
 
     local sidePad = Instance.new("UIPadding")
-    sidePad.PaddingTop = UDim.new(0, 10)
+    sidePad.PaddingTop = UDim.new(0, 8)
+    sidePad.PaddingBottom = UDim.new(0, 8)
     sidePad.PaddingLeft = UDim.new(0, 8)
-    sidePad.PaddingRight = UDim.new(0, 8)
+    sidePad.PaddingRight = UDim.new(0, 9)
     sidePad.Parent = sidebar
 
     -- Main Content Area
     local contentArea = Instance.new("Frame")
     contentArea.Name = "ContentArea"
-    contentArea.Size = UDim2.new(1, -146, 1, -43)
-    contentArea.Position = UDim2.new(0, 146, 0, 43)
+    contentArea.Size = UDim2.new(1, -145, 1, -42)
+    contentArea.Position = UDim2.new(0, 145, 0, 42)
     contentArea.BackgroundTransparency = 1
+    contentArea.ClipsDescendants = true
+    contentArea.ZIndex = 2
     contentArea.Parent = main
 
     local WindowObj = {
@@ -1091,6 +641,7 @@ function AevixUI:CreateWindow(options)
         tabBtn.TextSize = 13
         tabBtn.TextXAlignment = Enum.TextXAlignment.Left
         tabBtn.AutoButtonColor = false
+        tabBtn.ZIndex = 3
         tabBtn.Parent = sidebar
         makeCorner(tabBtn, 6)
 
@@ -1100,6 +651,7 @@ function AevixUI:CreateWindow(options)
         indicator.BackgroundColor3 = Theme.Accent
         indicator.BorderSizePixel = 0
         indicator.Visible = false
+        indicator.ZIndex = 4
         indicator.Parent = tabBtn
         makeCorner(indicator, 2)
 
@@ -1113,6 +665,7 @@ function AevixUI:CreateWindow(options)
         page.CanvasSize = UDim2.new(0, 0, 0, 0)
         page.AutomaticCanvasSize = Enum.AutomaticSize.Y
         page.Visible = false
+        page.ZIndex = 3
         page.Parent = contentArea
 
         local pageLayout = Instance.new("UIListLayout")
