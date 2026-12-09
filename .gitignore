@@ -1,0 +1,16 @@
+# Editor & IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Operating system files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local runtime / logs / temp files
+*.log
+*.tmp
+*.bak
