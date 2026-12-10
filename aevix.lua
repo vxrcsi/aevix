@@ -147,6 +147,7 @@ local State = {
     NoSpread = false,
     NoJumpSpread = false,
     NoMoveSpread = false,
+    InstantReload = false,
     NoFlash = false,
     NoSmoke = false,
     TriggerbotEnabled = false,
@@ -216,6 +217,19 @@ local State = {
     LocalChamsOutline = Color3.fromRGB(255, 255, 255),
     LocalChamsTransp = 0.45,
 
+    -- Hands & Weapon Chams
+    HandsChamsEnabled = false,
+    HandsChamsMaterial = "ForceField",
+    HandsChamsColor = Color3.fromRGB(148, 86, 255),
+    HandsChamsTransp = 0.15,
+    HandsChamsHighlight = false,
+
+    WeaponChamsEnabled = false,
+    WeaponChamsMaterial = "ForceField",
+    WeaponChamsColor = Color3.fromRGB(110, 200, 255),
+    WeaponChamsTransp = 0.15,
+    WeaponChamsHighlight = false,
+
     ViewmodelMatEnabled = false,
     ViewmodelMaterial = "ForceField",
     ViewmodelColor = Color3.fromRGB(130, 190, 255),
@@ -277,11 +291,10 @@ local Runtime = {
     LastAimLockAt = 0,
     LastSilentLockSig = "",
     LastSilentLockAt = 0,
-    TrackedModelAlive = setmetatable({}, { __mode = "k" }),
-    TrackedModelName = setmetatable({}, { __mode = "k" }),
-    TrackedModelTeam = setmetatable({}, { __mode = "k" }),
+    EntityKillState = {},
     RecentAimTarget = nil,
     RecentAimTargetAt = 0,
+    ReloadHookedAnimators = setmetatable({}, { __mode = "k" }),
 }
 
 --// Debug Logging
@@ -324,7 +337,7 @@ local function logAimAction(kind, targetName, partName, modeInfo, dist)
     pushDebugLog(
         kind,
         string.format(
-            "Detected & active on %s (Part: %s | Mode: %s | Dist: %.1fm)",
+            "Detected & active on %s (Part: %s, Mode: %s, Dist: %.1fm)",
             tostring(targetName),
             tostring(partName),
             tostring(modeInfo),
@@ -347,7 +360,7 @@ local function logSilentAction(targetName, partName, dist)
     pushDebugLog(
         "SILENT",
         string.format(
-            "Player detected & shot redirected -> %s (Part: %s | Dist: %.1fm)",
+            "Player detected & shot redirected -> %s (Part: %s, Dist: %.1fm)",
             tostring(targetName),
             tostring(partName),
             tonumber(dist) or 0
@@ -429,21 +442,36 @@ local function getRootPart(model)
         or getCharacterPart(model, "Torso")
 end
 
-local function isModelAlive(model)
+local function isModelAlive(model, participant)
     if not model or not model.Parent then
         return false
     end
     if model:GetAttribute("Dead") == true then
         return false
     end
+    if participant and participant:GetAttribute("Dead") == true then
+        return false
+    end
     local hp = model:GetAttribute("Health")
     if type(hp) == "number" and hp <= 0 then
         return false
     end
+    if participant then
+        local pHp = participant:GetAttribute("Health")
+        if type(pHp) == "number" and pHp <= 0 then
+            return false
+        end
+        if Participants and type(Participants.IsAlive) == "function" then
+            local ok, alive = pcall(Participants.IsAlive, participant)
+            if ok and alive == false then
+                return false
+            end
+        end
+    end
     return true
 end
 
-local function isModelActiveInWorld(model)
+local function isModelActiveInWorld(model, participant)
     if not model or not model:IsA("Model") or not model.Parent then
         return false
     end
@@ -461,7 +489,7 @@ local function isModelActiveInWorld(model)
     if model:GetAttribute("ClientCharacterPresentationVisible") == false then
         return false
     end
-    return isModelAlive(model)
+    return isModelAlive(model, participant)
 end
 
 local function getModelHealth(model, participant)
@@ -530,8 +558,12 @@ local function resolveParticipantCharacter(participant)
             end
         end
     end
-    if isModelActiveInWorld(char) then
-        return char, false
+    if char and char:IsDescendantOf(Workspace) then
+        local pvs = ReplicatedStorage:FindFirstChild("_PVS_CulledCharacters")
+        local inPvs = pvs and (char.Parent == pvs or char:IsDescendantOf(pvs))
+        if not inPvs and char:GetAttribute("ClientCharacterPresentationVisible") ~= false then
+            return char, false
+        end
     end
     if State.ESPShowPVS then
         local pvs = ReplicatedStorage:FindFirstChild("_PVS_CulledCharacters")
@@ -805,7 +837,76 @@ local function clearActiveSmokes()
     end
 end
 
---// Target Selection & Kill Tracker
+--// Instant Reload System
+local RELOAD_ANIMS = {
+    Reload = true,
+    ReloadStart = true,
+    ReloadAction = true,
+    ReloadEnd = true,
+}
+local RELOAD_SPEED = 199
+
+local function accelerateReloadTracksOnAnimator(animCtrl)
+    if not animCtrl or type(animCtrl) ~= "table" then
+        return
+    end
+    if not Runtime.ReloadHookedAnimators[animCtrl] and type(animCtrl.play) == "function" then
+        Runtime.ReloadHookedAnimators[animCtrl] = true
+        local origPlay = animCtrl.play
+        pcall(function()
+            animCtrl.play = function(selfAnim, animName, ...)
+                local track = origPlay(selfAnim, animName, ...)
+                if State.HooksActive and State.InstantReload and track and RELOAD_ANIMS[animName] then
+                    task.defer(function()
+                        pcall(function()
+                            if State.InstantReload and track.IsPlaying then
+                                track:AdjustSpeed(RELOAD_SPEED)
+                            end
+                        end)
+                    end)
+                end
+                return track
+            end
+        end)
+    end
+    if type(animCtrl.Animations) == "table" then
+        for name, track in pairs(animCtrl.Animations) do
+            if RELOAD_ANIMS[name] and track and track.IsPlaying then
+                pcall(function()
+                    track:AdjustSpeed(RELOAD_SPEED)
+                end)
+            end
+        end
+    end
+end
+
+local function stepInstantReload()
+    if not (State.HooksActive and State.InstantReload) then
+        return
+    end
+    if not InventoryController or type(InventoryController.peekCurrentEquippedForMovement) ~= "function" then
+        return
+    end
+    local ok, eq = pcall(InventoryController.peekCurrentEquippedForMovement)
+    if not ok or type(eq) ~= "table" then
+        return
+    end
+    if eq.Viewmodel and eq.Viewmodel.Animation then
+        accelerateReloadTracksOnAnimator(eq.Viewmodel.Animation)
+    end
+    if eq.CharacterAnimator then
+        accelerateReloadTracksOnAnimator(eq.CharacterAnimator)
+    end
+    if eq.IsReloading then
+        pcall(function()
+            if type(eq.ReloadDuration) == "number" and eq.ReloadDuration > 0.02 then
+                eq.ReloadDuration = 0.02
+            end
+        end)
+    end
+end
+
+--// Target Selection & Accurate Kill Tracker
 local function collectTargets(includeTeammates, includeZombies, allowPVS)
     local out = {}
     local cam = Workspace.CurrentCamera
@@ -823,36 +924,27 @@ local function collectTargets(includeTeammates, includeZombies, allowPVS)
 
     for _, p in ipairs(allParticipants) do
         if p ~= LocalPlayer then
-            local alive = p:GetAttribute("Dead") ~= true
-            if alive and Participants and Participants.IsAlive then
-                local ok, res = pcall(Participants.IsAlive, p)
-                if ok then
-                    alive = res
-                end
-            end
-            if alive then
-                local enemy = isEnemyParticipant(p)
-                if enemy or includeTeammates then
-                    local model, isPVS = resolveParticipantCharacter(p)
-                    if model and ((not isPVS and isModelActiveInWorld(model)) or (allowPVS and isPVS and isModelAlive(model))) then
-                        local root = getRootPart(model)
-                        if root and isFiniteVector3(root.Position) then
-                            local dist = camPos and (root.Position - camPos).Magnitude or 0
-                            local name = (Participants and Participants.DisplayName and Participants.DisplayName(p)) or p.Name
-                            local isBot = (Participants and Participants.IsBot and Participants.IsBot(p)) or not p:IsA("Player")
-                            table.insert(out, {
-                                Kind = isBot and "Bot" or "Player",
-                                Participant = p,
-                                Model = model,
-                                Root = root,
-                                Head = getCharacterPart(model, "Head"),
-                                Name = name,
-                                IsEnemy = enemy,
-                                IsBot = isBot,
-                                IsPVS = isPVS,
-                                Distance = dist,
-                            })
-                        end
+            local enemy = isEnemyParticipant(p)
+            if enemy or includeTeammates then
+                local model, isPVS = resolveParticipantCharacter(p)
+                if model and ((not isPVS and isModelActiveInWorld(model, p)) or (allowPVS and isPVS and isModelAlive(model, p))) then
+                    local root = getRootPart(model)
+                    if root and isFiniteVector3(root.Position) then
+                        local dist = camPos and (root.Position - camPos).Magnitude or 0
+                        local name = (Participants and Participants.DisplayName and Participants.DisplayName(p)) or p.Name
+                        local isBot = (Participants and Participants.IsBot and Participants.IsBot(p)) or not p:IsA("Player")
+                        table.insert(out, {
+                            Kind = isBot and "Bot" or "Player",
+                            Participant = p,
+                            Model = model,
+                            Root = root,
+                            Head = getCharacterPart(model, "Head"),
+                            Name = name,
+                            IsEnemy = enemy,
+                            IsBot = isBot,
+                            IsPVS = isPVS,
+                            Distance = dist,
+                        })
                     end
                 end
             end
@@ -869,7 +961,7 @@ local function collectTargets(includeTeammates, includeZombies, allowPVS)
                 return
             end
             for _, z in ipairs(folder:GetChildren()) do
-                if z:IsA("Model") and not seenNames[z.Name] and isModelAlive(z) then
+                if z:IsA("Model") and not seenNames[z.Name] and isModelAlive(z, nil) then
                     local root = getRootPart(z)
                     if root and isFiniteVector3(root.Position) then
                         seenNames[z.Name] = true
@@ -898,36 +990,163 @@ local function collectTargets(includeTeammates, includeZombies, allowPVS)
     return out
 end
 
-local function pollKillLogs()
-    local allTargets = collectTargets(true, true, false)
-    local seenAlive = {}
-    for _, t in ipairs(allTargets) do
-        local m = t.Model
-        if m then
-            seenAlive[m] = true
-            Runtime.TrackedModelAlive[m] = true
-            Runtime.TrackedModelName[m] = t.Name
-            Runtime.TrackedModelTeam[m] = t.IsEnemy and "Enemy" or "Team"
+local function isEntityConfirmedDead(key, entryInfo)
+    local p = entryInfo.Participant
+    local m = entryInfo.Model
+
+    if p then
+        if p:GetAttribute("Dead") == true then
+            return true
+        end
+        local pHp = p:GetAttribute("Health")
+        if type(pHp) == "number" and pHp <= 0 then
+            return true
+        end
+        if Participants and type(Participants.IsAlive) == "function" then
+            local ok, alive = pcall(Participants.IsAlive, p)
+            if ok and alive == false then
+                return true
+            end
         end
     end
 
-    for m, wasAlive in pairs(Runtime.TrackedModelAlive) do
-        if wasAlive and not seenAlive[m] then
-            Runtime.TrackedModelAlive[m] = false
-            if State.DebugLogKills then
-                local name = Runtime.TrackedModelName[m] or (typeof(m) == "Instance" and m.Name) or "Target"
-                local side = Runtime.TrackedModelTeam[m] or "Enemy"
-                local recentLock = (Runtime.RecentAimTarget == name) and ((os.clock() - Runtime.RecentAimTargetAt) < 4.0)
-                pushDebugLog(
-                    "KILL",
-                    string.format(
-                        "%s (%s) eliminated%s",
-                        tostring(name),
-                        tostring(side),
-                        recentLock and " [recent aim/silent lock]" or ""
-                    )
-                )
+    if m and typeof(m) == "Instance" then
+        if m:GetAttribute("Dead") == true then
+            return true
+        end
+        local mHp = m:GetAttribute("Health")
+        if type(mHp) == "number" and mHp <= 0 then
+            return true
+        end
+        local hum = m:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Health <= 0 then
+            return true
+        end
+    end
+
+    return false
+end
+
+local function pollKillLogs()
+    local allParticipants = {}
+    if Participants and type(Participants.GetAll) == "function" then
+        local ok, list = pcall(Participants.GetAll)
+        if ok and type(list) == "table" then
+            allParticipants = list
+        end
+    else
+        allParticipants = Players:GetPlayers()
+    end
+
+    local activeKeys = {}
+
+    for _, p in ipairs(allParticipants) do
+        if p ~= LocalPlayer then
+            local key = "P:" .. tostring(p)
+            activeKeys[key] = true
+            local rec = Runtime.EntityKillState[key]
+            if not rec then
+                rec = {
+                    Name = (Participants and Participants.DisplayName and Participants.DisplayName(p)) or p.Name,
+                    Side = isEnemyParticipant(p) and "Enemy" or "Team",
+                    Participant = p,
+                    Model = nil,
+                    WasAlive = false,
+                    LoggedThisDeath = false,
+                }
+                Runtime.EntityKillState[key] = rec
+            else
+                rec.Name = (Participants and Participants.DisplayName and Participants.DisplayName(p)) or p.Name
+                rec.Side = isEnemyParticipant(p) and "Enemy" or "Team"
+                rec.Participant = p
             end
+
+            local model = resolveParticipantCharacter(p)
+            if model then
+                rec.Model = model
+            end
+
+            local aliveNow = isModelAlive(model or rec.Model, p)
+            if aliveNow then
+                rec.WasAlive = true
+                rec.LoggedThisDeath = false
+            elseif rec.WasAlive and not rec.LoggedThisDeath and isEntityConfirmedDead(key, rec) then
+                rec.WasAlive = false
+                rec.LoggedThisDeath = true
+                if State.DebugLogKills then
+                    local recentLock = (Runtime.RecentAimTarget == rec.Name) and ((os.clock() - Runtime.RecentAimTargetAt) < 4.0)
+                    pushDebugLog(
+                        "KILL",
+                        string.format(
+                            "%s (%s) eliminated%s",
+                            tostring(rec.Name),
+                            tostring(rec.Side),
+                            recentLock and " - recent aim/silent lock" or ""
+                        )
+                    )
+                end
+            end
+        end
+    end
+
+    local zombieFolder = Workspace:FindFirstChild(HordeProtocol and HordeProtocol.SHELL_FOLDER or "HordeShells")
+    local hitboxFolder = Workspace:FindFirstChild(HordeProtocol and HordeProtocol.HITBOX_FOLDER or "Horde")
+    local function scanZombieContainer(folder)
+        if not folder then
+            return
+        end
+        for _, z in ipairs(folder:GetChildren()) do
+            if z:IsA("Model") then
+                local key = "Z:" .. z.Name
+                activeKeys[key] = true
+                local rec = Runtime.EntityKillState[key]
+                if not rec then
+                    rec = {
+                        Name = "Zombie",
+                        Side = "Enemy",
+                        Participant = nil,
+                        Model = z,
+                        WasAlive = false,
+                        LoggedThisDeath = false,
+                    }
+                    Runtime.EntityKillState[key] = rec
+                else
+                    rec.Model = z
+                end
+
+                local aliveNow = isModelAlive(z, nil)
+                if aliveNow then
+                    rec.WasAlive = true
+                    rec.LoggedThisDeath = false
+                elseif rec.WasAlive and not rec.LoggedThisDeath and isEntityConfirmedDead(key, rec) then
+                    rec.WasAlive = false
+                    rec.LoggedThisDeath = true
+                    if State.DebugLogKills then
+                        local recentLock = (Runtime.RecentAimTarget == rec.Name) and ((os.clock() - Runtime.RecentAimTargetAt) < 4.0)
+                        pushDebugLog(
+                            "KILL",
+                            string.format(
+                                "%s (%s) eliminated%s",
+                                tostring(rec.Name),
+                                tostring(rec.Side),
+                                recentLock and " - recent aim/silent lock" or ""
+                            )
+                        )
+                    end
+                end
+            end
+        end
+    end
+    scanZombieContainer(hitboxFolder)
+    scanZombieContainer(zombieFolder)
+
+    for key, rec in pairs(Runtime.EntityKillState) do
+        if not activeKeys[key] then
+            if rec.WasAlive and not rec.LoggedThisDeath and isEntityConfirmedDead(key, rec) and State.DebugLogKills then
+                rec.LoggedThisDeath = true
+                pushDebugLog("KILL", string.format("%s (%s) eliminated", tostring(rec.Name), tostring(rec.Side)))
+            end
+            Runtime.EntityKillState[key] = nil
         end
     end
 end
@@ -1396,9 +1615,9 @@ local function isAllyOrLocalSound(worldPos, parentInst, tag)
         end
         list = list or Players:GetPlayers()
         for _, p in ipairs(list) do
-            if p ~= LocalPlayer and p:GetAttribute("Dead") ~= true then
+            if p ~= LocalPlayer and isModelAlive(nil, p) then
                 local char = resolveParticipantCharacter(p)
-                if char and isModelActiveInWorld(char) then
+                if char and isModelActiveInWorld(char, p) then
                     local root = getRootPart(char)
                     if root and isFiniteVector3(root.Position) then
                         local d = (root.Position - worldPos).Magnitude
@@ -1650,7 +1869,7 @@ local function renderSoundAndFOWOverlays(cam)
                                 item.Dot.Visible = true
                             end
                             if item.Label then
-                                item.Label.Text = string.format("[%s] %dm", ev.Tag, math.floor(dist + 0.5))
+                                item.Label.Text = string.format("%s - %dm", ev.Tag, math.floor(dist + 0.5))
                                 item.Label.Position = Vector2.new(sp.X, sp.Y - rad - 14)
                                 item.Label.Color = ev.Color
                                 item.Label.Transparency = alpha
@@ -1686,42 +1905,35 @@ local function renderSoundAndFOWOverlays(cam)
         end
         if type(list) == "table" then
             for _, p in ipairs(list) do
-                if p ~= LocalPlayer and isEnemyParticipant(p) and p:GetAttribute("Dead") ~= true then
-                    local alive = true
-                    if Participants and Participants.IsAlive then
-                        local ok, res = pcall(Participants.IsAlive, p)
-                        if ok then alive = res end
-                    end
-                    if alive then
-                        local model = resolveParticipantCharacter(p)
-                        if not (model and isModelAlive(model)) then
-                            local spawnPos = p:GetAttribute("PresentationSpawnPosition")
-                            if isFiniteVector3(spawnPos) then
-                                local dist = (spawnPos - camPos).Magnitude
-                                if dist <= State.ESPMaxDistance then
-                                    local sp, onScreen = cam:WorldToViewportPoint(spawnPos + Vector3.new(0, 2, 0))
-                                    if onScreen and sp.Z > 0.1 then
-                                        slot = slot + 1
-                                        if slot <= 12 then
-                                            local item = Runtime.FOWSpawnDrawPool[slot]
-                                            if not item then
-                                                item = {
-                                                    Dot = newDrawing("Circle", { Visible = false, Filled = false, Thickness = 1.5, NumSides = 12, Radius = 5, Color = Color3.fromRGB(185, 185, 255), Transparency = 0.7 }),
-                                                    Label = newDrawing("Text", { Visible = false, Center = true, Outline = true, Size = 12, Font = 2, Color = Color3.fromRGB(185, 185, 255), Transparency = 0.8 }),
-                                                }
-                                                Runtime.FOWSpawnDrawPool[slot] = item
-                                            end
-                                            local name = (Participants and Participants.DisplayName and Participants.DisplayName(p)) or p.Name
-                                            local p2 = Vector2.new(sp.X, sp.Y)
-                                            if item.Dot then
-                                                item.Dot.Position = p2
-                                                item.Dot.Visible = true
-                                            end
-                                            if item.Label then
-                                                item.Label.Text = string.format("%s [FOW SPAWN] %dm", name, math.floor(dist + 0.5))
-                                                item.Label.Position = Vector2.new(sp.X, sp.Y - 16)
-                                                item.Label.Visible = true
-                                            end
+                if p ~= LocalPlayer and isEnemyParticipant(p) and isModelAlive(nil, p) then
+                    local model = resolveParticipantCharacter(p)
+                    if not (model and isModelAlive(model, p)) then
+                        local spawnPos = p:GetAttribute("PresentationSpawnPosition")
+                        if isFiniteVector3(spawnPos) then
+                            local dist = (spawnPos - camPos).Magnitude
+                            if dist <= State.ESPMaxDistance then
+                                local sp, onScreen = cam:WorldToViewportPoint(spawnPos + Vector3.new(0, 2, 0))
+                                if onScreen and sp.Z > 0.1 then
+                                    slot = slot + 1
+                                    if slot <= 12 then
+                                        local item = Runtime.FOWSpawnDrawPool[slot]
+                                        if not item then
+                                            item = {
+                                                Dot = newDrawing("Circle", { Visible = false, Filled = false, Thickness = 1.5, NumSides = 12, Radius = 5, Color = Color3.fromRGB(185, 185, 255), Transparency = 0.7 }),
+                                                Label = newDrawing("Text", { Visible = false, Center = true, Outline = true, Size = 12, Font = 2, Color = Color3.fromRGB(185, 185, 255), Transparency = 0.8 }),
+                                            }
+                                            Runtime.FOWSpawnDrawPool[slot] = item
+                                        end
+                                        local name = (Participants and Participants.DisplayName and Participants.DisplayName(p)) or p.Name
+                                        local p2 = Vector2.new(sp.X, sp.Y)
+                                        if item.Dot then
+                                            item.Dot.Position = p2
+                                            item.Dot.Visible = true
+                                        end
+                                        if item.Label then
+                                            item.Label.Text = string.format("%s - FOW SPAWN - %dm", name, math.floor(dist + 0.5))
+                                            item.Label.Position = Vector2.new(sp.X, sp.Y - 16)
+                                            item.Label.Visible = true
                                         end
                                     end
                                 end
@@ -1783,7 +1995,7 @@ local function updateESP(cam)
                     elseif State.ESPWallbangInfo then
                         local canHit, isWB, _, isLethal = evaluateShotToPart(camPos, aimPos, t.Model, t.Head and "Head" or "UpperTorso", t.Participant, true, "Any Damage")
                         if canHit and isWB then
-                            wbTag = isLethal and " [WB KILL]" or " [WB]"
+                            wbTag = isLethal and " - WB KILL" or " - WB"
                             if State.ESPVisibleOverride then
                                 color = State.ESPWallbangColor
                             end
@@ -1842,8 +2054,8 @@ local function updateESP(cam)
 
                 if State.ESPName and pool.Name then
                     local label = t.Name
-                    if t.IsBot then label = label .. " [BOT]" end
-                    if t.IsPVS then label = label .. " [PVS]" end
+                    if t.IsBot then label = label .. " - BOT" end
+                    if t.IsPVS then label = label .. " - PVS" end
                     if wbTag then label = label .. wbTag end
                     pool.Name.Text = label
                     pool.Name.Position = Vector2.new(x + w * 0.5, y - 15)
@@ -1880,7 +2092,7 @@ local function updateESP(cam)
                     if State.ESPDistance then
                         table.insert(parts, string.format("%dm", math.floor(t.Distance + 0.5)))
                     end
-                    pool.Info.Text = table.concat(parts, " | ")
+                    pool.Info.Text = table.concat(parts, " - ")
                     pool.Info.Position = Vector2.new(x + w * 0.5, y + h + 2)
                     pool.Info.Visible = #parts > 0
                 elseif pool.Info then
@@ -1997,7 +2209,7 @@ local function stepAimbot(dt)
     if not cam or not isAimbotActive() then
         return
     end
-    if not isModelAlive(getLocalCharacterModel()) then
+    if not isModelAlive(getLocalCharacterModel(), LocalPlayer) then
         return
     end
 
@@ -2319,7 +2531,7 @@ local function installHooks()
             local isOwnGameplay = (
                 cam.CameraType == Enum.CameraType.Custom
                 and localChar ~= nil
-                and isModelAlive(localChar)
+                and isModelAlive(localChar, LocalPlayer)
                 and cam.CameraSubject ~= nil
                 and cam.CameraSubject:IsDescendantOf(localChar)
             )
@@ -2475,7 +2687,7 @@ local function resolveHitTargetModel(hitPart)
         return nil, nil, nil
     end
     local model = hitPart:FindFirstAncestorOfClass("Model")
-    if not model or not isModelAlive(model) then
+    if not model or not isModelAlive(model, nil) then
         return nil, nil, nil
     end
     local zombieFolder = Workspace:FindFirstChild(HordeProtocol and HordeProtocol.SHELL_FOLDER or "HordeShells")
@@ -2483,14 +2695,14 @@ local function resolveHitTargetModel(hitPart)
     if State.TriggerbotZombies and ((zombieFolder and model:IsDescendantOf(zombieFolder)) or (hitboxFolder and model:IsDescendantOf(hitboxFolder))) then
         return model, nil, hitPart.Name
     end
-    if not isModelActiveInWorld(model) then
+    if not isModelActiveInWorld(model, nil) then
         return nil, nil, nil
     end
     local plr = Players:GetPlayerFromCharacter(model)
     if not plr and model.Name then
         plr = Players:FindFirstChild(model.Name)
     end
-    if plr and plr ~= LocalPlayer then
+    if plr and plr ~= LocalPlayer and isModelAlive(model, plr) then
         if not State.TriggerbotTeamCheck or isEnemyParticipant(plr) then
             return model, plr, hitPart.Name
         end
@@ -2499,7 +2711,7 @@ local function resolveHitTargetModel(hitPart)
         local cid = model:GetAttribute("CombatantId")
         if combatants and cid ~= nil then
             for _, bot in ipairs(combatants:GetChildren()) do
-                if bot:GetAttribute("CombatantId") == cid then
+                if bot:GetAttribute("CombatantId") == cid and isModelAlive(model, bot) then
                     if not State.TriggerbotTeamCheck or isEnemyParticipant(bot) then
                         return model, bot, hitPart.Name
                     end
@@ -2605,7 +2817,7 @@ local function checkCrosshairTarget(cam)
     return nil
 end
 
---// Visuals System: World, Materials, Chams, Third Person, Viewmodel
+--// Visuals System: World, Materials, Chams, Hands & Weapon Chams, Third Person
 local function captureProps(inst, propNames)
     local out = {}
     for _, p in ipairs(propNames) do
@@ -2830,6 +3042,88 @@ local function applyModelMaterialAndChams(model, cfg, forceTransp)
     end
 
     Runtime.VisualAppliedModels[model] = true
+end
+
+local function isHandOrArmPart(part)
+    if not part or not part:IsA("BasePart") then
+        return false
+    end
+    local n = string.lower(part.Name)
+    if string.find(n, "arm", 1, true) or string.find(n, "hand", 1, true) or string.find(n, "glove", 1, true) or string.find(n, "sleeve", 1, true) then
+        return true
+    end
+    local anc = part:FindFirstAncestorOfClass("Model")
+    if anc then
+        local an = string.lower(anc.Name)
+        if string.find(an, "arm", 1, true) or string.find(an, "hand", 1, true) or string.find(an, "glove", 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+local function applyHandsAndWeaponChams(cam, isOwnGameplay, tpNow)
+    if not cam then
+        return
+    end
+    local handsActive = State.HandsChamsEnabled == true and not tpNow
+    local weaponActive = State.WeaponChamsEnabled == true and not tpNow
+    local handsMat = Enum.Material[State.HandsChamsMaterial] or Enum.Material.ForceField
+    local weaponMat = Enum.Material[State.WeaponChamsMaterial] or Enum.Material.ForceField
+
+    for _, child in ipairs(cam:GetChildren()) do
+        if child:IsA("Model") then
+            for _, desc in ipairs(child:GetDescendants()) do
+                if desc:IsA("BasePart") and desc.Name ~= "HumanoidRootPart" then
+                    local isHand = isHandOrArmPart(desc)
+                    local want = (isHand and handsActive) or ((not isHand) and weaponActive)
+                    if want then
+                        local existing = Runtime.VisualPartBackups[desc]
+                        if not existing then
+                            Runtime.VisualPartBackups[desc] = {
+                                Owner = child,
+                                Material = desc.Material,
+                                Color = desc.Color,
+                                Transparency = desc.Transparency,
+                            }
+                            existing = Runtime.VisualPartBackups[desc]
+                        end
+                        local mat = isHand and handsMat or weaponMat
+                        local col = isHand and State.HandsChamsColor or State.WeaponChamsColor
+                        local transp = isHand and (State.HandsChamsTransp or 0) or (State.WeaponChamsTransp or 0)
+                        pcall(function()
+                            desc.Material = mat
+                            desc.Color = col
+                            desc.Transparency = math.clamp(math.max(existing.Transparency or 0, transp), 0, 0.95)
+                        end)
+                    elseif Runtime.VisualPartBackups[desc] and Runtime.VisualPartBackups[desc].Owner == child then
+                        local b = Runtime.VisualPartBackups[desc]
+                        pcall(function()
+                            desc.Material = b.Material
+                            desc.Color = b.Color
+                            if b.Transparency ~= nil then
+                                desc.Transparency = b.Transparency
+                            end
+                        end)
+                        Runtime.VisualPartBackups[desc] = nil
+                    end
+                elseif desc:IsA("SurfaceAppearance") then
+                    local p = desc.Parent
+                    if p and p:IsA("BasePart") then
+                        local isHand = isHandOrArmPart(p)
+                        local want = (isHand and handsActive) or ((not isHand) and weaponActive)
+                        if want and not Runtime.VisualSABackups[desc] then
+                            Runtime.VisualSABackups[desc] = { Owner = child, OrigParent = p }
+                            local bf = ensureVisualBackupFolder()
+                            pcall(function()
+                                desc.Parent = bf
+                            end)
+                        end
+                    end
+                end
+            end
+        end
+    end
 end
 
 local function restoreWorldVisuals()
@@ -3060,7 +3354,7 @@ local function restoreAllVisuals()
         Runtime.NeedRestoreFirstPerson = false
         Runtime.LastThirdPersonActive = false
         local localChar = getLocalCharacterModel()
-        if isModelAlive(localChar) then
+        if isModelAlive(localChar, LocalPlayer) then
             restoreFirstPersonCharacter(localChar)
         end
     end
@@ -3075,7 +3369,7 @@ local function stepVisuals()
         cam ~= nil
         and cam.CameraType == Enum.CameraType.Custom
         and localChar ~= nil
-        and isModelAlive(localChar)
+        and isModelAlive(localChar, LocalPlayer)
         and cam.CameraSubject ~= nil
         and cam.CameraSubject:IsDescendantOf(localChar)
     )
@@ -3116,10 +3410,12 @@ local function stepVisuals()
     elseif Runtime.NeedRestoreFirstPerson or Runtime.LastThirdPersonActive then
         Runtime.NeedRestoreFirstPerson = false
         Runtime.LastThirdPersonActive = false
-        if isModelAlive(localChar) then
+        if isModelAlive(localChar, LocalPlayer) then
             restoreFirstPersonCharacter(localChar)
         end
     end
+
+    applyHandsAndWeaponChams(cam, isOwnGameplay, tpNow)
 
     local now = os.clock()
     if (now - (Runtime.LastVisualScanAt or 0)) < 0.12 then
@@ -3129,7 +3425,7 @@ local function stepVisuals()
 
     local activeModels = {}
 
-    if localChar and isModelAlive(localChar) then
+    if localChar and isModelAlive(localChar, LocalPlayer) then
         local localCfg = getVisualGroupConfig("Local")
         if localCfg.MatEnabled or localCfg.ChamsEnabled then
             activeModels[localChar] = true
@@ -3155,7 +3451,7 @@ local function stepVisuals()
         end
     end
 
-    if cam and not (State.ThirdPersonEnabled and isOwnGameplay) and (State.ViewmodelMatEnabled or (State.ViewmodelTransp or 0) > 0.01) then
+    if cam and not tpNow and (State.ViewmodelMatEnabled or (State.ViewmodelTransp or 0) > 0.01) then
         local vmCfg = {
             MatEnabled = State.ViewmodelMatEnabled,
             Material = State.ViewmodelMaterial,
@@ -3184,6 +3480,7 @@ end
 local function stepOtherFeatures()
     local cam = Workspace.CurrentCamera
     stepVisuals()
+    stepInstantReload()
     pollKillLogs()
 
     if State.NoFlash and FlashEffect and FlashEffect.IsFlashed and FlashEffect.CancelFlash then
@@ -3208,7 +3505,7 @@ local function stepOtherFeatures()
     if isTriggerbotActive() and cam then
         local buyBlocked = Workspace:GetAttribute("GameState") == "Buy Period"
             or (GameState and GameState.GetState and GameState.GetState() == "Buy Period")
-        if not buyBlocked and isModelAlive(getLocalCharacterModel()) then
+        if not buyBlocked and isModelAlive(getLocalCharacterModel(), LocalPlayer) then
             local hitTarget = checkCrosshairTarget(cam)
             if not hitTarget and State.TriggerWithSilent and State.SilentAimEnabled and State.HooksActive then
                 local sEntry = findBestTarget({
@@ -3290,7 +3587,7 @@ local function updateMenuCursor(isMenuVisible)
     end
 end
 
---// Custom Purple UI Library (aevix) with Real Dropdowns & Color Pickers
+--// Custom Purple UI Library (aevix) with Dropdowns & Circular HSV Color Wheel
 local AevixUI = {}
 
 local Theme = {
@@ -3309,6 +3606,7 @@ local Theme = {
 local FULL_SIZE = UDim2.new(0, 600, 0, 400)
 local FULL_POS = UDim2.new(0.5, -300, 0.5, -200)
 local MIN_SIZE = UDim2.new(0, 220, 0, 36)
+local CHAM_MATERIALS = { "ForceField", "Neon", "Glass", "Metal", "SmoothPlastic" }
 
 local function makeCorner(parent, radius)
     local c = Instance.new("UICorner")
@@ -3737,6 +4035,12 @@ function AevixUI:CreateWindow(options)
 
         function TabAPI:AddColorPicker(label, defaultColor, callback)
             local curColor = typeof(defaultColor) == "Color3" and defaultColor or Color3.fromRGB(255, 255, 255)
+            local h, s, v = Color3.toHSV(curColor)
+            if h ~= h then h = 0 end
+            if s ~= s then s = 0 end
+            if v ~= v then v = 1 end
+
+            local wheelOpen = false
 
             local row = Instance.new("Frame")
             row.Size = UDim2.new(1, 0, 0, 56)
@@ -3746,7 +4050,7 @@ function AevixUI:CreateWindow(options)
             makeCorner(row, 6)
 
             local lbl = Instance.new("TextLabel")
-            lbl.Size = UDim2.new(1, -56, 0, 22)
+            lbl.Size = UDim2.new(1, -110, 0, 22)
             lbl.Position = UDim2.new(0, 12, 0, 4)
             lbl.BackgroundTransparency = 1
             lbl.Text = label
@@ -3756,9 +4060,22 @@ function AevixUI:CreateWindow(options)
             lbl.TextXAlignment = Enum.TextXAlignment.Left
             lbl.Parent = row
 
+            local wheelBtn = Instance.new("TextButton")
+            wheelBtn.Size = UDim2.new(0, 54, 0, 18)
+            wheelBtn.Position = UDim2.new(1, -94, 0, 6)
+            wheelBtn.BackgroundColor3 = Theme.Sidebar
+            wheelBtn.Text = "Wheel"
+            wheelBtn.TextColor3 = Theme.Accent
+            wheelBtn.Font = Enum.Font.GothamBold
+            wheelBtn.TextSize = 11
+            wheelBtn.AutoButtonColor = false
+            wheelBtn.Parent = row
+            makeCorner(wheelBtn, 4)
+            makeStroke(wheelBtn, Theme.Border, 1)
+
             local preview = Instance.new("Frame")
-            preview.Size = UDim2.new(0, 22, 0, 16)
-            preview.Position = UDim2.new(1, -34, 0, 7)
+            preview.Size = UDim2.new(0, 24, 0, 18)
+            preview.Position = UDim2.new(1, -34, 0, 6)
             preview.BackgroundColor3 = curColor
             preview.BorderSizePixel = 0
             preview.Parent = row
@@ -3780,6 +4097,223 @@ function AevixUI:CreateWindow(options)
             grid.SortOrder = Enum.SortOrder.LayoutOrder
             grid.Parent = swatchContainer
 
+            -- Circular HSV Wheel Popup
+            local wheelSize = 126
+            local popupW = 210
+            local popupH = 152
+
+            local popup = Instance.new("Frame")
+            popup.Name = "CircularColorPickerPopup"
+            popup.Size = UDim2.new(0, popupW, 0, popupH)
+            popup.BackgroundColor3 = Theme.Sidebar
+            popup.BorderSizePixel = 0
+            popup.Visible = false
+            popup.ZIndex = 50
+            popup.Parent = screenGui
+            makeCorner(popup, 8)
+            makeStroke(popup, Theme.Accent, 1)
+
+            local disc = Instance.new("Frame")
+            disc.Size = UDim2.new(0, wheelSize, 0, wheelSize)
+            disc.Position = UDim2.new(0, 12, 0.5, -wheelSize * 0.5)
+            disc.BackgroundColor3 = Color3.new(1, 1, 1)
+            disc.BorderSizePixel = 0
+            disc.ZIndex = 51
+            disc.Parent = popup
+            makeCorner(disc, wheelSize * 0.5)
+            makeStroke(disc, Theme.Border, 1)
+
+            local grad = Instance.new("UIGradient")
+            grad.Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 0, 0)),
+                ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 255, 0)),
+                ColorSequenceKeypoint.new(0.33, Color3.fromRGB(0, 255, 0)),
+                ColorSequenceKeypoint.new(0.50, Color3.fromRGB(0, 255, 255)),
+                ColorSequenceKeypoint.new(0.67, Color3.fromRGB(0, 0, 255)),
+                ColorSequenceKeypoint.new(0.83, Color3.fromRGB(255, 0, 255)),
+                ColorSequenceKeypoint.new(1.00, Color3.fromRGB(255, 0, 0)),
+            })
+            grad.Parent = disc
+
+            -- Radial saturation blend overlay (inner bright white/pastel to outer pure hue)
+            local innerSat = Instance.new("Frame")
+            innerSat.Size = UDim2.new(0.62, 0, 0.62, 0)
+            innerSat.Position = UDim2.new(0.19, 0, 0.19, 0)
+            innerSat.BackgroundColor3 = Color3.new(1, 1, 1)
+            innerSat.BackgroundTransparency = 0.25
+            innerSat.BorderSizePixel = 0
+            innerSat.ZIndex = 52
+            innerSat.Parent = disc
+            makeCorner(innerSat, 999)
+
+            local selector = Instance.new("Frame")
+            selector.Size = UDim2.new(0, 10, 0, 10)
+            selector.AnchorPoint = Vector2.new(0.5, 0.5)
+            selector.Position = UDim2.new(0.5, 0, 0.5, 0)
+            selector.BackgroundColor3 = Color3.new(1, 1, 1)
+            selector.BorderSizePixel = 0
+            selector.ZIndex = 54
+            selector.Parent = disc
+            makeCorner(selector, 5)
+            makeStroke(selector, Color3.new(0, 0, 0), 2)
+
+            local hitDisc = Instance.new("TextButton")
+            hitDisc.Size = UDim2.new(1, 0, 1, 0)
+            hitDisc.BackgroundTransparency = 1
+            hitDisc.Text = ""
+            hitDisc.ZIndex = 55
+            hitDisc.Parent = disc
+
+            -- Value / Brightness bar on right
+            local valBar = Instance.new("TextButton")
+            valBar.Size = UDim2.new(0, 16, 0, wheelSize)
+            valBar.Position = UDim2.new(0, 148, 0.5, -wheelSize * 0.5)
+            valBar.BackgroundColor3 = Color3.new(1, 1, 1)
+            valBar.BorderSizePixel = 0
+            valBar.Text = ""
+            valBar.AutoButtonColor = false
+            valBar.ZIndex = 52
+            valBar.Parent = popup
+            makeCorner(valBar, 6)
+            makeStroke(valBar, Theme.Border, 1)
+
+            local valGrad = Instance.new("UIGradient")
+            valGrad.Rotation = 90
+            valGrad.Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+                ColorSequenceKeypoint.new(1, Color3.new(0, 0, 0)),
+            })
+            valGrad.Parent = valBar
+
+            local valCursor = Instance.new("Frame")
+            valCursor.Size = UDim2.new(1, 4, 0, 4)
+            valCursor.Position = UDim2.new(0, -2, 0, 0)
+            valCursor.BackgroundColor3 = Theme.Accent
+            valCursor.BorderSizePixel = 0
+            valCursor.ZIndex = 54
+            valCursor.Parent = valBar
+            makeCorner(valCursor, 2)
+
+            local swatchSide = Instance.new("Frame")
+            swatchSide.Size = UDim2.new(0, 28, 0, wheelSize)
+            swatchSide.Position = UDim2.new(0, 172, 0.5, -wheelSize * 0.5)
+            swatchSide.BackgroundColor3 = curColor
+            swatchSide.BorderSizePixel = 0
+            swatchSide.ZIndex = 52
+            swatchSide.Parent = popup
+            makeCorner(swatchSide, 6)
+            makeStroke(swatchSide, Theme.Border, 1)
+
+            local function syncVisuals(emit)
+                curColor = Color3.fromHSV(math.clamp(h, 0, 1), math.clamp(s, 0, 1), math.clamp(v, 0, 1))
+                preview.BackgroundColor3 = curColor
+                swatchSide.BackgroundColor3 = curColor
+                grad.Rotation = (h * 360) % 360
+
+                local rNorm = math.clamp(s, 0, 1) * (wheelSize * 0.46)
+                local ang = h * math.pi * 2
+                local cx = wheelSize * 0.5 + math.cos(ang) * rNorm
+                local cy = wheelSize * 0.5 + math.sin(ang) * rNorm
+                selector.Position = UDim2.fromOffset(cx, cy)
+                valCursor.Position = UDim2.new(0, -2, math.clamp(1 - v, 0, 1), -2)
+
+                if emit and callback then
+                    callback(curColor)
+                end
+            end
+
+            syncVisuals(false)
+
+            local function closeWheel()
+                wheelOpen = false
+                popup.Visible = false
+                if Runtime.CloseActiveDropdown == closeWheel then
+                    Runtime.CloseActiveDropdown = nil
+                end
+            end
+
+            local function openWheel()
+                if type(Runtime.CloseActiveDropdown) == "function" and Runtime.CloseActiveDropdown ~= closeWheel then
+                    pcall(Runtime.CloseActiveDropdown)
+                end
+                local absPos = wheelBtn.AbsolutePosition
+                local absSize = wheelBtn.AbsoluteSize
+                local xPos = math.clamp(absPos.X + absSize.X - popupW, 8, screenGui.AbsoluteSize.X - popupW - 8)
+                local yPos = math.clamp(absPos.Y + absSize.Y + 4, 8, screenGui.AbsoluteSize.Y - popupH - 8)
+                popup.Position = UDim2.fromOffset(xPos, yPos)
+                wheelOpen = true
+                popup.Visible = true
+                Runtime.CloseActiveDropdown = closeWheel
+            end
+
+            local pickingDisc = false
+            local pickingVal = false
+
+            local function updateDiscFromScreen(mx, my)
+                local dPos = disc.AbsolutePosition
+                local dSize = disc.AbsoluteSize
+                local r = math.min(dSize.X, dSize.Y) * 0.5
+                local center = Vector2.new(dPos.X + dSize.X * 0.5, dPos.Y + dSize.Y * 0.5)
+                local delta = Vector2.new(mx, my) - center
+                local dist = delta.Magnitude
+                if dist > 0.001 then
+                    local angle = math.atan2(delta.Y, delta.X)
+                    if angle < 0 then
+                        angle = angle + math.pi * 2
+                    end
+                    h = angle / (math.pi * 2)
+                end
+                s = math.clamp(dist / math.max(1, r * 0.92), 0, 1)
+                syncVisuals(true)
+            end
+
+            local function updateValFromScreen(my)
+                local bPos = valBar.AbsolutePosition
+                local bSize = valBar.AbsoluteSize
+                local alpha = math.clamp((my - bPos.Y) / math.max(1, bSize.Y), 0, 1)
+                v = 1 - alpha
+                syncVisuals(true)
+            end
+
+            addConnection(hitDisc.InputBegan:Connect(function(input)
+                if input.UserInputType == Enum.UserInputType.MouseButton1 then
+                    pickingDisc = true
+                    updateDiscFromScreen(input.Position.X, input.Position.Y)
+                end
+            end))
+
+            addConnection(valBar.InputBegan:Connect(function(input)
+                if input.UserInputType == Enum.UserInputType.MouseButton1 then
+                    pickingVal = true
+                    updateValFromScreen(input.Position.Y)
+                end
+            end))
+
+            addConnection(UserInputService.InputChanged:Connect(function(input)
+                if input.UserInputType == Enum.UserInputType.MouseMovement then
+                    if pickingDisc then
+                        updateDiscFromScreen(input.Position.X, input.Position.Y)
+                    elseif pickingVal then
+                        updateValFromScreen(input.Position.Y)
+                    end
+                end
+            end))
+
+            addConnection(UserInputService.InputEnded:Connect(function(input)
+                if input.UserInputType == Enum.UserInputType.MouseButton1 then
+                    pickingDisc = false
+                    pickingVal = false
+                end
+            end))
+
+            wheelBtn.MouseButton1Click:Connect(function()
+                if wheelOpen then
+                    closeWheel()
+                else
+                    openWheel()
+                end
+            end)
+
             for i, c in ipairs(COLOR_SWATCHES) do
                 local swBtn = Instance.new("TextButton")
                 swBtn.Size = UDim2.new(0, 24, 0, 18)
@@ -3793,11 +4327,8 @@ function AevixUI:CreateWindow(options)
                 makeStroke(swBtn, Theme.Border, 1)
 
                 swBtn.MouseButton1Click:Connect(function()
-                    curColor = c
-                    preview.BackgroundColor3 = c
-                    if callback then
-                        callback(c)
-                    end
+                    h, s, v = Color3.toHSV(c)
+                    syncVisuals(true)
                 end)
             end
         end
@@ -4171,7 +4702,18 @@ if Window then
     VisualsTab:AddToggle("Tracers", State.ESPTracers, function(v) State.ESPTracers = v end)
     VisualsTab:AddSlider("Max Distance", 100, 1500, State.ESPMaxDistance, function(v) State.ESPMaxDistance = v end)
 
-    VisualsTab:AddSection("Chams & Camera")
+    VisualsTab:AddSection("Hands & Weapon Chams")
+    VisualsTab:AddToggle("Hands Chams", State.HandsChamsEnabled, function(v) State.HandsChamsEnabled = v; Runtime.LastVisualScanAt = 0 end)
+    VisualsTab:AddDropdown("Hands Material", CHAM_MATERIALS, State.HandsChamsMaterial, function(v) State.HandsChamsMaterial = v; Runtime.LastVisualScanAt = 0 end)
+    VisualsTab:AddColorPicker("Hands Chams Color", State.HandsChamsColor, function(c) State.HandsChamsColor = c; Runtime.LastVisualScanAt = 0 end)
+    VisualsTab:AddSlider("Hands Transparency", 0, 0.9, State.HandsChamsTransp, function(v) State.HandsChamsTransp = v; Runtime.LastVisualScanAt = 0 end)
+
+    VisualsTab:AddToggle("Weapon Chams", State.WeaponChamsEnabled, function(v) State.WeaponChamsEnabled = v; Runtime.LastVisualScanAt = 0 end)
+    VisualsTab:AddDropdown("Weapon Material", CHAM_MATERIALS, State.WeaponChamsMaterial, function(v) State.WeaponChamsMaterial = v; Runtime.LastVisualScanAt = 0 end)
+    VisualsTab:AddColorPicker("Weapon Chams Color", State.WeaponChamsColor, function(c) State.WeaponChamsColor = c; Runtime.LastVisualScanAt = 0 end)
+    VisualsTab:AddSlider("Weapon Transparency", 0, 0.9, State.WeaponChamsTransp, function(v) State.WeaponChamsTransp = v; Runtime.LastVisualScanAt = 0 end)
+
+    VisualsTab:AddSection("Player Chams & Camera")
     VisualsTab:AddToggle("Enemy Chams", State.EnemyChamsEnabled, function(v) State.EnemyChamsEnabled = v; Runtime.LastVisualScanAt = 0 end)
     VisualsTab:AddToggle("Team Chams", State.TeamChamsEnabled, function(v) State.TeamChamsEnabled = v; Runtime.LastVisualScanAt = 0 end)
     VisualsTab:AddToggle("Custom FOV", State.FOVEnabled, function(v) State.FOVEnabled = v end)
@@ -4193,6 +4735,7 @@ if Window then
 
     local MiscTab = Window:AddTab("Misc")
     MiscTab:AddSection("Weapon & World")
+    MiscTab:AddToggle("Instant Reload", State.InstantReload, function(v) State.InstantReload = v end)
     MiscTab:AddToggle("No Recoil", State.NoRecoil, function(v) State.NoRecoil = v end)
     MiscTab:AddToggle("No Spread", State.NoSpread, function(v) State.NoSpread = v end)
     MiscTab:AddToggle("No Jump Spread", State.NoJumpSpread, function(v) State.NoJumpSpread = v end)
@@ -4288,6 +4831,8 @@ if Window then
     end)
     SettingsTab:AddButton("Reset Visual Toggles", function()
         State.ESPEnabled = false
+        State.HandsChamsEnabled = false
+        State.WeaponChamsEnabled = false
         State.EnemyChamsEnabled = false
         State.TeamChamsEnabled = false
         State.FOVEnabled = false
