@@ -3771,11 +3771,14 @@ function AevixUI:CreateWindow(options)
             swatchContainer.BackgroundTransparency = 1
             swatchContainer.Parent = row
 
-            local layout = Instance.new("UIListLayout")
-            layout.FillDirection = Enum.FillDirection.Horizontal
-            layout.HorizontalAlignment = Enum.HorizontalAlignment.Between
-            layout.VerticalAlignment = Enum.VerticalAlignment.Center
-            layout.Parent = swatchContainer
+            local grid = Instance.new("UIGridLayout")
+            grid.CellSize = UDim2.new(0, 24, 0, 18)
+            grid.CellPadding = UDim2.new(0, 8, 0, 0)
+            grid.FillDirection = Enum.FillDirection.Horizontal
+            grid.HorizontalAlignment = Enum.HorizontalAlignment.Left
+            grid.VerticalAlignment = Enum.VerticalAlignment.Center
+            grid.SortOrder = Enum.SortOrder.LayoutOrder
+            grid.Parent = swatchContainer
 
             for _, c in ipairs(COLOR_SWATCHES) do
                 local swBtn = Instance.new("TextButton")
