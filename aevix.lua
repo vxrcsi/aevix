@@ -16,7 +16,7 @@ local TweenService = game:GetService("TweenService")
 
 local LocalPlayer = Players.LocalPlayer
 
---// Game Modules (verified safe to require without triggering getfenv checks)
+--// Game Modules
 local function safeRequire(inst)
     if not inst then
         return nil
@@ -3780,9 +3780,10 @@ function AevixUI:CreateWindow(options)
             grid.SortOrder = Enum.SortOrder.LayoutOrder
             grid.Parent = swatchContainer
 
-            for _, c in ipairs(COLOR_SWATCHES) do
+            for i, c in ipairs(COLOR_SWATCHES) do
                 local swBtn = Instance.new("TextButton")
                 swBtn.Size = UDim2.new(0, 24, 0, 18)
+                swBtn.LayoutOrder = i
                 swBtn.BackgroundColor3 = c
                 swBtn.BorderSizePixel = 0
                 swBtn.Text = ""
