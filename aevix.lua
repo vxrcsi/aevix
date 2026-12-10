@@ -223,6 +223,11 @@ local State = {
 
     -- Menu UI
     MenuCursorEnabled = true,
+
+    -- Debug
+    DebugLogToggles = true,
+    DebugLogAim = true,
+    DebugLogKills = true,
 }
 
 local Runtime = {
@@ -266,8 +271,91 @@ local Runtime = {
     CursorCenterOutline = nil,
     CursorCenterDot = nil,
     CloseActiveDropdown = nil,
+    DebugLogs = {},
+    DebugLogLabel = nil,
+    LastAimLockSig = "",
+    LastAimLockAt = 0,
+    LastSilentLockSig = "",
+    LastSilentLockAt = 0,
+    TrackedModelAlive = setmetatable({}, { __mode = "k" }),
+    TrackedModelName = setmetatable({}, { __mode = "k" }),
+    TrackedModelTeam = setmetatable({}, { __mode = "k" }),
+    RecentAimTarget = nil,
+    RecentAimTargetAt = 0,
 }
 
+--// Debug Logging
+local function refreshDebugBox()
+    if Runtime.DebugLogLabel and Runtime.DebugLogLabel.Parent then
+        Runtime.DebugLogLabel.Text = table.concat(Runtime.DebugLogs, "\n")
+    end
+end
+
+local function pushDebugLog(category, message)
+    if State.Unloaded then
+        return
+    end
+    local stamp = os.date("%H:%M:%S")
+    local line = string.format("[%s][%s] %s", tostring(stamp), tostring(category), tostring(message))
+    table.insert(Runtime.DebugLogs, line)
+    if #Runtime.DebugLogs > 350 then
+        table.remove(Runtime.DebugLogs, 1)
+    end
+    refreshDebugBox()
+end
+
+local function logToggle(name, enabled)
+    if State.DebugLogToggles then
+        pushDebugLog("TOGGLE", string.format("%s -> %s", tostring(name), enabled and "ON" or "OFF"))
+    end
+end
+
+local function logAimAction(kind, targetName, partName, modeInfo, dist)
+    if not State.DebugLogAim then
+        return
+    end
+    local sig = string.format("%s|%s|%s|%s", tostring(kind), tostring(targetName), tostring(partName), tostring(modeInfo))
+    local now = os.clock()
+    if sig == Runtime.LastAimLockSig and (now - Runtime.LastAimLockAt) < 1.0 then
+        return
+    end
+    Runtime.LastAimLockSig = sig
+    Runtime.LastAimLockAt = now
+    pushDebugLog(
+        kind,
+        string.format(
+            "Detected & active on %s (Part: %s | Mode: %s | Dist: %.1fm)",
+            tostring(targetName),
+            tostring(partName),
+            tostring(modeInfo),
+            tonumber(dist) or 0
+        )
+    )
+end
+
+local function logSilentAction(targetName, partName, dist)
+    if not State.DebugLogAim then
+        return
+    end
+    local sig = string.format("%s|%s", tostring(targetName), tostring(partName))
+    local now = os.clock()
+    if sig == Runtime.LastSilentLockSig and (now - Runtime.LastSilentLockAt) < 1.0 then
+        return
+    end
+    Runtime.LastSilentLockSig = sig
+    Runtime.LastSilentLockAt = now
+    pushDebugLog(
+        "SILENT",
+        string.format(
+            "Player detected & shot redirected -> %s (Part: %s | Dist: %.1fm)",
+            tostring(targetName),
+            tostring(partName),
+            tonumber(dist) or 0
+        )
+    )
+end
+
+--// Utility Helpers
 local function addConnection(conn)
     table.insert(Runtime.Connections, conn)
     return conn
@@ -717,7 +805,7 @@ local function clearActiveSmokes()
     end
 end
 
---// Target Selection
+--// Target Selection & Kill Tracker
 local function collectTargets(includeTeammates, includeZombies, allowPVS)
     local out = {}
     local cam = Workspace.CurrentCamera
@@ -808,6 +896,40 @@ local function collectTargets(includeTeammates, includeZombies, allowPVS)
     end
 
     return out
+end
+
+local function pollKillLogs()
+    local allTargets = collectTargets(true, true, false)
+    local seenAlive = {}
+    for _, t in ipairs(allTargets) do
+        local m = t.Model
+        if m then
+            seenAlive[m] = true
+            Runtime.TrackedModelAlive[m] = true
+            Runtime.TrackedModelName[m] = t.Name
+            Runtime.TrackedModelTeam[m] = t.IsEnemy and "Enemy" or "Team"
+        end
+    end
+
+    for m, wasAlive in pairs(Runtime.TrackedModelAlive) do
+        if wasAlive and not seenAlive[m] then
+            Runtime.TrackedModelAlive[m] = false
+            if State.DebugLogKills then
+                local name = Runtime.TrackedModelName[m] or (typeof(m) == "Instance" and m.Name) or "Target"
+                local side = Runtime.TrackedModelTeam[m] or "Enemy"
+                local recentLock = (Runtime.RecentAimTarget == name) and ((os.clock() - Runtime.RecentAimTargetAt) < 4.0)
+                pushDebugLog(
+                    "KILL",
+                    string.format(
+                        "%s (%s) eliminated%s",
+                        tostring(name),
+                        tostring(side),
+                        recentLock and " [recent aim/silent lock]" or ""
+                    )
+                )
+            end
+        end
+    end
 end
 
 local TARGET_PART_FALLBACKS = {
@@ -941,7 +1063,7 @@ local function findBestTarget(opts)
                         local sp, onScreen = cam:WorldToViewportPoint(p.Position)
                         if onScreen and sp.Z > 0.1 then
                             local fd = (Vector2.new(sp.X, sp.Y) - vpCenter).Magnitude
-                            if fd < bestFovDist then
+                            if fd <= maxFov then
                                 foundPart, foundPos, foundFovDist = p, p.Position, fd
                             end
                         end
@@ -953,7 +1075,7 @@ local function findBestTarget(opts)
                             local sp, onScreen = cam:WorldToViewportPoint(pt)
                             if onScreen and sp.Z > 0.1 then
                                 local fd = (Vector2.new(sp.X, sp.Y) - vpCenter).Magnitude
-                                if fd < bestFovDist then
+                                if fd <= maxFov then
                                     if isPositionVisible(origin, pt, t.Model) then
                                         foundPart, foundPos, foundFovDist = part, pt, fd
                                         break
@@ -974,7 +1096,7 @@ local function findBestTarget(opts)
                             local sp, onScreen = cam:WorldToViewportPoint(pt)
                             if onScreen and sp.Z > 0.1 then
                                 local fd = (Vector2.new(sp.X, sp.Y) - vpCenter).Magnitude
-                                if fd < bestFovDist then
+                                if fd <= maxFov then
                                     if evaluateShotToPart(origin, pt, t.Model, part.Name, t.Participant, true, opts.WallbangMode) then
                                         foundPart, foundPos, foundFovDist = part, pt, fd
                                         break
@@ -985,7 +1107,7 @@ local function findBestTarget(opts)
                     end
                 end
 
-                if foundPart and foundPos and foundFovDist < bestFovDist then
+                if foundPart and foundPos and foundFovDist <= bestFovDist then
                     bestFovDist = foundFovDist
                     bestEntry = t
                     bestPart = foundPart
@@ -1894,6 +2016,10 @@ local function stepAimbot(dt)
         return
     end
 
+    Runtime.RecentAimTarget = target.Name
+    Runtime.RecentAimTargetAt = os.clock()
+    logAimAction("AIMBOT", target.Name, part.Name, State.AimbotMethod, target.Distance)
+
     if State.AimbotPrediction then
         local vel = part.AssemblyLinearVelocity
         if isFiniteVector3(vel) and vel.Magnitude < 250 then
@@ -1950,7 +2076,7 @@ local function installHooks()
             if State.SilentAimEnabled and self and self.Properties then
                 local chance = State.SilentAimHitchance or 100
                 if chance >= 100 or math.random(1, 100) <= chance then
-                    local _, _, aimPos = findBestTarget({
+                    local target, part, aimPos = findBestTarget({
                         FOV = State.SilentAimFOV,
                         TargetPart = State.SilentAimTargetPart,
                         TeamCheck = State.SilentAimTeamCheck,
@@ -1962,12 +2088,16 @@ local function installHooks()
                         TargetZombies = State.SilentAimTargetZombies,
                     })
                     local cam = Workspace.CurrentCamera
-                    if aimPos and cam and RaycastMod and RaycastMod.castThroughDistance then
+                    if target and part and aimPos and cam and RaycastMod and RaycastMod.castThroughDistance then
                         local vp = cam.ViewportSize * 0.5
                         local centerRay = cam:ViewportPointToRay(vp.X, vp.Y)
                         local origin = centerRay.Origin
                         local delta = aimPos - origin
                         if delta.Magnitude > 0.05 then
+                            Runtime.RecentAimTarget = target.Name
+                            Runtime.RecentAimTargetAt = os.clock()
+                            logSilentAction(target.Name, part.Name, target.Distance)
+
                             local lookVec = delta.Unit
                             local ignore = (GetRayIgnore and GetRayIgnore()) or {}
                             local range = self.Properties.Range or 500
@@ -3051,29 +3181,10 @@ local function stepVisuals()
     end
 end
 
-local function updateFOVCircles()
-    if not HAS_DRAWING then
-        return
-    end
-    local cam = Workspace.CurrentCamera
-    local center = cam and (cam.ViewportSize * 0.5) or Vector2.new(0, 0)
-    if Runtime.FOVCircleAim then
-        Runtime.FOVCircleAim.Position = center
-        Runtime.FOVCircleAim.Radius = math.max(1, tonumber(State.AimbotFOV) or 160)
-        Runtime.FOVCircleAim.Color = State.AimbotFOVColor or Color3.new(1, 1, 1)
-        Runtime.FOVCircleAim.Visible = (not State.Unloaded) and (State.AimbotEnabled == true) and (State.AimbotShowFOV == true)
-    end
-    if Runtime.FOVCircleSilent then
-        Runtime.FOVCircleSilent.Position = center
-        Runtime.FOVCircleSilent.Radius = math.max(1, tonumber(State.SilentAimFOV) or 140)
-        Runtime.FOVCircleSilent.Color = State.SilentAimFOVColor or Color3.fromRGB(255, 110, 220)
-        Runtime.FOVCircleSilent.Visible = (not State.Unloaded) and (State.SilentAimEnabled == true) and (State.SilentAimShowFOV == true)
-    end
-end
-
 local function stepOtherFeatures()
     local cam = Workspace.CurrentCamera
     stepVisuals()
+    pollKillLogs()
 
     if State.NoFlash and FlashEffect and FlashEffect.IsFlashed and FlashEffect.CancelFlash then
         local ok, flashed = pcall(FlashEffect.IsFlashed)
@@ -3140,7 +3251,22 @@ local function stepOtherFeatures()
         Runtime.TriggerHoverSince = 0
     end
 
-    updateFOVCircles()
+    if HAS_DRAWING and cam then
+        local vp = cam.ViewportSize
+        local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+        if Runtime.FOVCircleAim then
+            Runtime.FOVCircleAim.Position = center
+            Runtime.FOVCircleAim.Radius = math.clamp(tonumber(State.AimbotFOV) or 160, 10, 1200)
+            Runtime.FOVCircleAim.Color = State.AimbotFOVColor or Color3.fromRGB(255, 255, 255)
+            Runtime.FOVCircleAim.Visible = (State.AimbotEnabled and State.AimbotShowFOV) == true and not State.Unloaded
+        end
+        if Runtime.FOVCircleSilent then
+            Runtime.FOVCircleSilent.Position = center
+            Runtime.FOVCircleSilent.Radius = math.clamp(tonumber(State.SilentAimFOV) or 140, 10, 1200)
+            Runtime.FOVCircleSilent.Color = State.SilentAimFOVColor or Color3.fromRGB(255, 110, 220)
+            Runtime.FOVCircleSilent.Visible = (State.SilentAimEnabled and State.SilentAimShowFOV) == true and not State.Unloaded
+        end
+    end
 end
 
 local function updateMenuCursor(isMenuVisible)
@@ -3164,7 +3290,7 @@ local function updateMenuCursor(isMenuVisible)
     end
 end
 
---// Custom Purple UI Library (aevix)
+--// Custom Purple UI Library (aevix) with Real Dropdowns & Color Pickers
 local AevixUI = {}
 
 local Theme = {
@@ -3180,8 +3306,8 @@ local Theme = {
     SubText = Color3.fromRGB(150, 148, 168),
 }
 
-local FULL_SIZE = UDim2.new(0, 580, 0, 380)
-local FULL_POS = UDim2.new(0.5, -290, 0.5, -190)
+local FULL_SIZE = UDim2.new(0, 600, 0, 400)
+local FULL_POS = UDim2.new(0.5, -300, 0.5, -200)
 local MIN_SIZE = UDim2.new(0, 220, 0, 36)
 
 local function makeCorner(parent, radius)
@@ -3222,6 +3348,17 @@ local function getGuiParent()
     end
     return LocalPlayer:WaitForChild("PlayerGui", 5)
 end
+
+local COLOR_SWATCHES = {
+    Color3.fromRGB(255, 255, 255),
+    Color3.fromRGB(148, 86, 255),
+    Color3.fromRGB(255, 75, 75),
+    Color3.fromRGB(255, 110, 220),
+    Color3.fromRGB(115, 255, 115),
+    Color3.fromRGB(85, 175, 255),
+    Color3.fromRGB(255, 205, 75),
+    Color3.fromRGB(255, 130, 55),
+}
 
 function AevixUI:CreateWindow(options)
     options = options or {}
@@ -3293,7 +3430,7 @@ function AevixUI:CreateWindow(options)
     addConnection(header.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 then
             if type(Runtime.CloseActiveDropdown) == "function" then
-                Runtime.CloseActiveDropdown()
+                pcall(Runtime.CloseActiveDropdown)
             end
             dragging = true
             dragStart = input.Position
@@ -3341,7 +3478,7 @@ function AevixUI:CreateWindow(options)
     contentArea.Size = UDim2.new(1, -145, 1, -42)
     contentArea.Position = UDim2.new(0, 145, 0, 42)
     contentArea.BackgroundTransparency = 1
-    contentArea.ClipsDescendants = false
+    contentArea.ClipsDescendants = true
     contentArea.Visible = true
     contentArea.ZIndex = 3
     contentArea.Parent = main
@@ -3363,7 +3500,7 @@ function AevixUI:CreateWindow(options)
 
     local function applyMinimizedState(minimized)
         if type(Runtime.CloseActiveDropdown) == "function" then
-            Runtime.CloseActiveDropdown()
+            pcall(Runtime.CloseActiveDropdown)
         end
         State.Minimized = minimized
         if minimized then
@@ -3400,7 +3537,7 @@ function AevixUI:CreateWindow(options)
     addConnection(UserInputService.InputBegan:Connect(function(input, gp)
         if not gp and input.KeyCode == State.MenuKey then
             if type(Runtime.CloseActiveDropdown) == "function" then
-                Runtime.CloseActiveDropdown()
+                pcall(Runtime.CloseActiveDropdown)
             end
             State.MenuOpen = not State.MenuOpen
             main.Visible = State.MenuOpen
@@ -3414,9 +3551,6 @@ function AevixUI:CreateWindow(options)
         MainFrame = main,
         SetMinimized = applyMinimizedState,
         ResetPosition = function()
-            if type(Runtime.CloseActiveDropdown) == "function" then
-                Runtime.CloseActiveDropdown()
-            end
             main.Position = FULL_POS
             if State.Minimized then
                 applyMinimizedState(false)
@@ -3428,11 +3562,6 @@ function AevixUI:CreateWindow(options)
 
     function WindowObj:AddTab(tabName)
         local tabIndex = #WindowObj.Tabs + 1
-        local orderCounter = 0
-        local function nextOrder()
-            orderCounter = orderCounter + 1
-            return orderCounter
-        end
 
         local tabBtn = Instance.new("TextButton")
         tabBtn.Name = tabName .. "_Tab"
@@ -3494,7 +3623,7 @@ function AevixUI:CreateWindow(options)
 
         local function selectTab()
             if type(Runtime.CloseActiveDropdown) == "function" then
-                Runtime.CloseActiveDropdown()
+                pcall(Runtime.CloseActiveDropdown)
             end
             for _, t in ipairs(WindowObj.Tabs) do
                 t.Page.Visible = false
@@ -3520,7 +3649,6 @@ function AevixUI:CreateWindow(options)
         function TabAPI:AddSection(sectionTitle)
             local lbl = Instance.new("TextLabel")
             lbl.Size = UDim2.new(1, 0, 0, 20)
-            lbl.LayoutOrder = nextOrder()
             lbl.BackgroundTransparency = 1
             lbl.Text = string.upper(sectionTitle)
             lbl.TextColor3 = Theme.Accent
@@ -3533,7 +3661,6 @@ function AevixUI:CreateWindow(options)
         function TabAPI:AddButton(label, callback, isDanger)
             local btn = Instance.new("TextButton")
             btn.Size = UDim2.new(1, 0, 0, 34)
-            btn.LayoutOrder = nextOrder()
             btn.BackgroundColor3 = isDanger and Theme.Danger or Theme.Element
             btn.BackgroundTransparency = isDanger and 0.15 or 0
             btn.BorderSizePixel = 0
@@ -3549,9 +3676,6 @@ function AevixUI:CreateWindow(options)
             end
 
             btn.MouseButton1Click:Connect(function()
-                if type(Runtime.CloseActiveDropdown) == "function" then
-                    Runtime.CloseActiveDropdown()
-                end
                 if callback then
                     callback()
                 end
@@ -3563,7 +3687,6 @@ function AevixUI:CreateWindow(options)
 
             local row = Instance.new("Frame")
             row.Size = UDim2.new(1, 0, 0, 34)
-            row.LayoutOrder = nextOrder()
             row.BackgroundColor3 = Theme.Element
             row.BorderSizePixel = 0
             row.Parent = page
@@ -3598,9 +3721,6 @@ function AevixUI:CreateWindow(options)
             makeCorner(knob, 7)
 
             switchBg.MouseButton1Click:Connect(function()
-                if type(Runtime.CloseActiveDropdown) == "function" then
-                    Runtime.CloseActiveDropdown()
-                end
                 state = not state
                 TweenService:Create(switchBg, TweenInfo.new(0.15), {
                     BackgroundColor3 = state and Theme.Accent or Theme.Border,
@@ -3608,6 +3728,7 @@ function AevixUI:CreateWindow(options)
                 TweenService:Create(knob, TweenInfo.new(0.15), {
                     Position = state and UDim2.new(1, -16, 0.5, -7) or UDim2.new(0, 2, 0.5, -7),
                 }):Play()
+                logToggle(label, state)
                 if callback then
                     callback(state)
                 end
@@ -3615,150 +3736,66 @@ function AevixUI:CreateWindow(options)
         end
 
         function TabAPI:AddColorPicker(label, defaultColor, callback)
-            local col = defaultColor or Color3.fromRGB(255, 255, 255)
-            local h, s, v = col:ToHSV()
+            local curColor = typeof(defaultColor) == "Color3" and defaultColor or Color3.fromRGB(255, 255, 255)
 
-            local card = Instance.new("Frame")
-            card.Size = UDim2.new(1, 0, 0, 86)
-            card.LayoutOrder = nextOrder()
-            card.BackgroundColor3 = Theme.Element
-            card.BorderSizePixel = 0
-            card.Parent = page
-            makeCorner(card, 6)
-
-            local headerRow = Instance.new("Frame")
-            headerRow.Size = UDim2.new(1, -24, 0, 22)
-            headerRow.Position = UDim2.new(0, 12, 0, 4)
-            headerRow.BackgroundTransparency = 1
-            headerRow.Parent = card
+            local row = Instance.new("Frame")
+            row.Size = UDim2.new(1, 0, 0, 56)
+            row.BackgroundColor3 = Theme.Element
+            row.BorderSizePixel = 0
+            row.Parent = page
+            makeCorner(row, 6)
 
             local lbl = Instance.new("TextLabel")
-            lbl.Size = UDim2.new(0.75, 0, 1, 0)
+            lbl.Size = UDim2.new(1, -56, 0, 22)
+            lbl.Position = UDim2.new(0, 12, 0, 4)
             lbl.BackgroundTransparency = 1
             lbl.Text = label
             lbl.TextColor3 = Theme.Text
             lbl.Font = Enum.Font.Gotham
-            lbl.TextSize = 12
+            lbl.TextSize = 13
             lbl.TextXAlignment = Enum.TextXAlignment.Left
-            lbl.Parent = headerRow
+            lbl.Parent = row
 
             local preview = Instance.new("Frame")
-            preview.Size = UDim2.new(0, 28, 0, 16)
-            preview.Position = UDim2.new(1, -28, 0.5, -8)
-            preview.BackgroundColor3 = col
+            preview.Size = UDim2.new(0, 22, 0, 16)
+            preview.Position = UDim2.new(1, -34, 0, 7)
+            preview.BackgroundColor3 = curColor
             preview.BorderSizePixel = 0
-            preview.Parent = headerRow
+            preview.Parent = row
             makeCorner(preview, 4)
             makeStroke(preview, Theme.Border, 1)
 
-            local function makeMiniBar(yOffset, barBgColor, gradientSeq, initialAlpha, onChange)
-                local bar = Instance.new("TextButton")
-                bar.Size = UDim2.new(1, -24, 0, 8)
-                bar.Position = UDim2.new(0, 12, 0, yOffset)
-                bar.BackgroundColor3 = barBgColor
-                bar.BorderSizePixel = 0
-                bar.Text = ""
-                bar.AutoButtonColor = false
-                bar.Parent = card
-                makeCorner(bar, 4)
+            local swatchContainer = Instance.new("Frame")
+            swatchContainer.Size = UDim2.new(1, -24, 0, 20)
+            swatchContainer.Position = UDim2.new(0, 12, 0, 30)
+            swatchContainer.BackgroundTransparency = 1
+            swatchContainer.Parent = row
 
-                if gradientSeq then
-                    local grad = Instance.new("UIGradient")
-                    grad.Color = gradientSeq
-                    grad.Parent = bar
-                end
+            local layout = Instance.new("UIListLayout")
+            layout.FillDirection = Enum.FillDirection.Horizontal
+            layout.HorizontalAlignment = Enum.HorizontalAlignment.Between
+            layout.VerticalAlignment = Enum.VerticalAlignment.Center
+            layout.Parent = swatchContainer
 
-                local marker = Instance.new("Frame")
-                marker.Size = UDim2.new(0, 8, 0, 12)
-                marker.AnchorPoint = Vector2.new(0.5, 0.5)
-                marker.Position = UDim2.new(math.clamp(initialAlpha, 0, 1), 0, 0.5, 0)
-                marker.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-                marker.BorderSizePixel = 0
-                marker.Parent = bar
-                makeCorner(marker, 2)
-                makeStroke(marker, Color3.fromRGB(15, 15, 20), 1)
+            for _, c in ipairs(COLOR_SWATCHES) do
+                local swBtn = Instance.new("TextButton")
+                swBtn.Size = UDim2.new(0, 24, 0, 18)
+                swBtn.BackgroundColor3 = c
+                swBtn.BorderSizePixel = 0
+                swBtn.Text = ""
+                swBtn.AutoButtonColor = false
+                swBtn.Parent = swatchContainer
+                makeCorner(swBtn, 4)
+                makeStroke(swBtn, Theme.Border, 1)
 
-                local draggingBar = false
-                local function applyX(x)
-                    local a = math.clamp((x - bar.AbsolutePosition.X) / math.max(1, bar.AbsoluteSize.X), 0, 1)
-                    marker.Position = UDim2.new(a, 0, 0.5, 0)
-                    onChange(a)
-                end
-
-                addConnection(bar.InputBegan:Connect(function(input)
-                    if input.UserInputType == Enum.UserInputType.MouseButton1 then
-                        if type(Runtime.CloseActiveDropdown) == "function" then
-                            Runtime.CloseActiveDropdown()
-                        end
-                        draggingBar = true
-                        applyX(input.Position.X)
+                swBtn.MouseButton1Click:Connect(function()
+                    curColor = c
+                    preview.BackgroundColor3 = c
+                    if callback then
+                        callback(c)
                     end
-                end))
-                addConnection(UserInputService.InputChanged:Connect(function(input)
-                    if draggingBar and input.UserInputType == Enum.UserInputType.MouseMovement then
-                        applyX(input.Position.X)
-                    end
-                end))
-                addConnection(UserInputService.InputEnded:Connect(function(input)
-                    if input.UserInputType == Enum.UserInputType.MouseButton1 then
-                        draggingBar = false
-                    end
-                end))
-
-                return bar, marker
+                end)
             end
-
-            local satBar, satMarker
-            local valBar, valMarker
-
-            local function refreshVisuals(fireCb)
-                col = Color3.fromHSV(h, s, v)
-                preview.BackgroundColor3 = col
-                if satBar then
-                    satBar.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
-                end
-                if valBar then
-                    valBar.BackgroundColor3 = Color3.fromHSV(h, s, 1)
-                end
-                if fireCb and callback then
-                    callback(col)
-                end
-            end
-
-            local hueSeq = ColorSequence.new({
-                ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 0, 0)),
-                ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 255, 0)),
-                ColorSequenceKeypoint.new(0.33, Color3.fromRGB(0, 255, 0)),
-                ColorSequenceKeypoint.new(0.50, Color3.fromRGB(0, 255, 255)),
-                ColorSequenceKeypoint.new(0.67, Color3.fromRGB(0, 0, 255)),
-                ColorSequenceKeypoint.new(0.83, Color3.fromRGB(255, 0, 255)),
-                ColorSequenceKeypoint.new(1.00, Color3.fromRGB(255, 0, 0)),
-            })
-
-            makeMiniBar(32, Color3.new(1, 1, 1), hueSeq, h, function(a)
-                h = a
-                refreshVisuals(true)
-            end)
-
-            local satSeq = ColorSequence.new({
-                ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
-                ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 255, 255)),
-            })
-            satBar, satMarker = makeMiniBar(50, Color3.fromHSV(h, 1, 1), satSeq, s, function(a)
-                s = a
-                refreshVisuals(true)
-            end)
-
-            local valSeq = ColorSequence.new({
-                ColorSequenceKeypoint.new(0, Color3.fromRGB(0, 0, 0)),
-                ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 255, 255)),
-            })
-            valBar, valMarker = makeMiniBar(68, Color3.fromHSV(h, s, 1), valSeq, v, function(a)
-                v = a
-                refreshVisuals(true)
-            end)
-
-            refreshVisuals(false)
         end
 
         function TabAPI:AddSlider(label, minVal, maxVal, defaultVal, callback)
@@ -3766,7 +3803,6 @@ function AevixUI:CreateWindow(options)
 
             local row = Instance.new("Frame")
             row.Size = UDim2.new(1, 0, 0, 46)
-            row.LayoutOrder = nextOrder()
             row.BackgroundColor3 = Theme.Element
             row.BorderSizePixel = 0
             row.Parent = page
@@ -3813,9 +3849,6 @@ function AevixUI:CreateWindow(options)
 
             addConnection(track.InputBegan:Connect(function(input)
                 if input.UserInputType == Enum.UserInputType.MouseButton1 then
-                    if type(Runtime.CloseActiveDropdown) == "function" then
-                        Runtime.CloseActiveDropdown()
-                    end
                     sliding = true
                     updateFromX(input.Position.X)
                 end
@@ -3833,15 +3866,15 @@ function AevixUI:CreateWindow(options)
         end
 
         function TabAPI:AddDropdown(label, optionsList, defaultVal, callback)
-            local selectedVal = defaultVal or (optionsList and optionsList[1]) or ""
-            local baseOrder = nextOrder()
+            local selected = defaultVal or optionsList[1]
+            local isOpen = false
 
             local container = Instance.new("Frame")
             container.Size = UDim2.new(1, 0, 0, 34)
-            container.LayoutOrder = baseOrder
             container.BackgroundTransparency = 1
+            container.BorderSizePixel = 0
             container.ClipsDescendants = false
-            container.ZIndex = 10
+            container.ZIndex = 6
             container.Parent = page
 
             local btn = Instance.new("TextButton")
@@ -3850,13 +3883,13 @@ function AevixUI:CreateWindow(options)
             btn.BorderSizePixel = 0
             btn.Text = ""
             btn.AutoButtonColor = false
-            btn.ZIndex = 11
+            btn.ZIndex = 7
             btn.Parent = container
             makeCorner(btn, 6)
-            local btnStroke = makeStroke(btn, Theme.Border, 1)
+            makeStroke(btn, Theme.Border, 1)
 
             local lbl = Instance.new("TextLabel")
-            lbl.Size = UDim2.new(0.52, 0, 1, 0)
+            lbl.Size = UDim2.new(0.50, 0, 1, 0)
             lbl.Position = UDim2.new(0, 12, 0, 0)
             lbl.BackgroundTransparency = 1
             lbl.Text = label
@@ -3864,19 +3897,19 @@ function AevixUI:CreateWindow(options)
             lbl.Font = Enum.Font.Gotham
             lbl.TextSize = 13
             lbl.TextXAlignment = Enum.TextXAlignment.Left
-            lbl.ZIndex = 12
+            lbl.ZIndex = 8
             lbl.Parent = btn
 
             local valLbl = Instance.new("TextLabel")
-            valLbl.Size = UDim2.new(0.45, -26, 1, 0)
-            valLbl.Position = UDim2.new(0.52, 0, 0, 0)
+            valLbl.Size = UDim2.new(0.45, -24, 1, 0)
+            valLbl.Position = UDim2.new(0.50, 0, 0, 0)
             valLbl.BackgroundTransparency = 1
-            valLbl.Text = tostring(selectedVal)
+            valLbl.Text = tostring(selected)
             valLbl.TextColor3 = Theme.Accent
             valLbl.Font = Enum.Font.GothamMedium
             valLbl.TextSize = 13
             valLbl.TextXAlignment = Enum.TextXAlignment.Right
-            valLbl.ZIndex = 12
+            valLbl.ZIndex = 8
             valLbl.Parent = btn
 
             local arrowLbl = Instance.new("TextLabel")
@@ -3887,104 +3920,100 @@ function AevixUI:CreateWindow(options)
             arrowLbl.TextColor3 = Theme.SubText
             arrowLbl.Font = Enum.Font.GothamBold
             arrowLbl.TextSize = 13
-            arrowLbl.ZIndex = 12
+            arrowLbl.ZIndex = 8
             arrowLbl.Parent = btn
 
-            local listHeight = math.min(#optionsList * 28 + 6, 152)
-            local menuFrame = Instance.new("ScrollingFrame")
-            menuFrame.Name = "DropdownMenu"
-            menuFrame.Size = UDim2.new(1, 0, 0, listHeight)
-            menuFrame.Position = UDim2.new(0, 0, 0, 38)
-            menuFrame.BackgroundColor3 = Theme.Header
-            menuFrame.BorderSizePixel = 0
-            menuFrame.ScrollBarThickness = 3
-            menuFrame.ScrollBarImageColor3 = Theme.Accent
-            menuFrame.CanvasSize = UDim2.new(0, 0, 0, #optionsList * 28 + 6)
-            menuFrame.Visible = false
-            menuFrame.ZIndex = 40
-            menuFrame.Parent = container
-            makeCorner(menuFrame, 6)
-            makeStroke(menuFrame, Theme.Accent, 1)
+            local menuHeight = #optionsList * 28 + 6
+            local menuBox = Instance.new("Frame")
+            menuBox.Name = "DropdownMenu"
+            menuBox.Size = UDim2.new(1, 0, 0, menuHeight)
+            menuBox.Position = UDim2.new(0, 0, 0, 38)
+            menuBox.BackgroundColor3 = Theme.Sidebar
+            menuBox.BorderSizePixel = 0
+            menuBox.Visible = false
+            menuBox.ZIndex = 40
+            menuBox.Parent = screenGui
+            makeCorner(menuBox, 6)
+            makeStroke(menuBox, Theme.Accent, 1)
 
             local menuLayout = Instance.new("UIListLayout")
             menuLayout.Padding = UDim.new(0, 2)
             menuLayout.SortOrder = Enum.SortOrder.LayoutOrder
-            menuLayout.Parent = menuFrame
+            menuLayout.Parent = menuBox
 
             local menuPad = Instance.new("UIPadding")
             menuPad.PaddingTop = UDim.new(0, 3)
             menuPad.PaddingBottom = UDim.new(0, 3)
-            menuPad.PaddingLeft = UDim.new(0, 3)
-            menuPad.PaddingRight = UDim.new(0, 3)
-            menuPad.Parent = menuFrame
+            menuPad.PaddingLeft = UDim.new(0, 4)
+            menuPad.PaddingRight = UDim.new(0, 4)
+            menuPad.Parent = menuBox
 
-            local isOpen = false
-            local optionButtons = {}
-
-            local function refreshOptionHighlights()
-                for opt, optBtn in pairs(optionButtons) do
-                    local isSel = (opt == selectedVal)
-                    optBtn.BackgroundColor3 = isSel and Theme.Accent or Theme.Element
-                    optBtn.BackgroundTransparency = isSel and 0.15 or 0
-                    optBtn.TextColor3 = isSel and Color3.fromRGB(255, 255, 255) or Theme.Text
-                end
-            end
-
-            local function setOpen(open)
-                isOpen = open
-                menuFrame.Visible = open
-                arrowLbl.Text = open and "▴" or "▾"
-                btnStroke.Color = open and Theme.Accent or Theme.Border
-                container.ZIndex = open and 35 or 10
-                if open then
-                    Runtime.CloseActiveDropdown = function()
-                        setOpen(false)
-                        if Runtime.CloseActiveDropdown == setOpen then
-                            Runtime.CloseActiveDropdown = nil
-                        end
-                    end
-                    refreshOptionHighlights()
-                elseif Runtime.CloseActiveDropdown then
+            local function closeMenu()
+                isOpen = false
+                menuBox.Visible = false
+                arrowLbl.Text = "▾"
+                if Runtime.CloseActiveDropdown == closeMenu then
                     Runtime.CloseActiveDropdown = nil
                 end
             end
 
-            for idx, opt in ipairs(optionsList) do
+            local function openMenu()
+                if type(Runtime.CloseActiveDropdown) == "function" and Runtime.CloseActiveDropdown ~= closeMenu then
+                    pcall(Runtime.CloseActiveDropdown)
+                end
+                local absPos = btn.AbsolutePosition
+                local absSize = btn.AbsoluteSize
+                menuBox.Size = UDim2.new(0, absSize.X, 0, menuHeight)
+                menuBox.Position = UDim2.fromOffset(absPos.X, absPos.Y + absSize.Y + 3)
+                isOpen = true
+                menuBox.Visible = true
+                arrowLbl.Text = "▴"
+                Runtime.CloseActiveDropdown = closeMenu
+            end
+
+            local optionButtons = {}
+            local function refreshHighlights()
+                for optVal, optBtn in pairs(optionButtons) do
+                    local active = (optVal == selected)
+                    optBtn.BackgroundColor3 = active and Theme.Accent or Theme.Element
+                    optBtn.TextColor3 = active and Color3.fromRGB(255, 255, 255) or Theme.Text
+                end
+            end
+
+            for _, opt in ipairs(optionsList) do
                 local optBtn = Instance.new("TextButton")
                 optBtn.Size = UDim2.new(1, 0, 0, 26)
-                optBtn.LayoutOrder = idx
-                optBtn.BackgroundColor3 = Theme.Element
+                optBtn.BackgroundColor3 = (opt == selected) and Theme.Accent or Theme.Element
                 optBtn.BorderSizePixel = 0
                 optBtn.Text = tostring(opt)
-                optBtn.TextColor3 = Theme.Text
+                optBtn.TextColor3 = (opt == selected) and Color3.fromRGB(255, 255, 255) or Theme.Text
                 optBtn.Font = Enum.Font.GothamMedium
                 optBtn.TextSize = 12
                 optBtn.AutoButtonColor = false
                 optBtn.ZIndex = 42
-                optBtn.Parent = menuFrame
+                optBtn.Parent = menuBox
                 makeCorner(optBtn, 4)
 
                 optionButtons[opt] = optBtn
 
                 optBtn.MouseButton1Click:Connect(function()
-                    selectedVal = opt
-                    valLbl.Text = tostring(selectedVal)
-                    refreshOptionHighlights()
-                    setOpen(false)
+                    selected = opt
+                    valLbl.Text = tostring(opt)
+                    refreshHighlights()
+                    closeMenu()
+                    pushDebugLog("SELECT", string.format("%s -> %s", tostring(label), tostring(opt)))
                     if callback then
-                        callback(selectedVal)
+                        callback(opt)
                     end
                 end)
             end
 
-            refreshOptionHighlights()
-
             btn.MouseButton1Click:Connect(function()
-                local wasOpen = isOpen
-                if type(Runtime.CloseActiveDropdown) == "function" then
-                    Runtime.CloseActiveDropdown()
+                if isOpen then
+                    closeMenu()
+                else
+                    openMenu()
                 end
-                setOpen(not wasOpen)
             end)
         end
 
@@ -3993,7 +4022,7 @@ function AevixUI:CreateWindow(options)
 
     function WindowObj:Destroy()
         if type(Runtime.CloseActiveDropdown) == "function" then
-            Runtime.CloseActiveDropdown()
+            pcall(Runtime.CloseActiveDropdown)
         end
         if screenGui and screenGui.Parent then
             screenGui:Destroy()
@@ -4010,6 +4039,9 @@ local function unloadAevix()
     State.Unloaded = true
     State.HooksActive = false
 
+    if type(Runtime.CloseActiveDropdown) == "function" then
+        pcall(Runtime.CloseActiveDropdown)
+    end
     pcall(restoreAllVisuals)
     pcall(function()
         RunService:UnbindFromRenderStep("aevix_Aimbot")
@@ -4066,8 +4098,8 @@ if typeof(getgenv) == "function" then
 end
 
 if HAS_DRAWING then
-    Runtime.FOVCircleAim = newDrawing("Circle", { Visible = false, Filled = false, Thickness = 1.5, NumSides = 64, Radius = State.AimbotFOV, Color = State.AimbotFOVColor, Transparency = 0.9 })
-    Runtime.FOVCircleSilent = newDrawing("Circle", { Visible = false, Filled = false, Thickness = 1.5, NumSides = 64, Radius = State.SilentAimFOV, Color = State.SilentAimFOVColor, Transparency = 0.9 })
+    Runtime.FOVCircleAim = newDrawing("Circle", { Visible = false, Filled = false, Thickness = 1.6, NumSides = 64, Radius = State.AimbotFOV, Color = State.AimbotFOVColor, Transparency = 0.9 })
+    Runtime.FOVCircleSilent = newDrawing("Circle", { Visible = false, Filled = false, Thickness = 1.6, NumSides = 64, Radius = State.SilentAimFOV, Color = State.SilentAimFOVColor, Transparency = 0.9 })
     Runtime.CursorOuterRing = newDrawing("Circle", { Visible = false, Filled = false, Thickness = 2.4, NumSides = 28, Radius = 10, Color = Color3.new(0, 0, 0), Transparency = 0.85, ZIndex = 998 })
     Runtime.CursorInnerRing = newDrawing("Circle", { Visible = false, Filled = false, Thickness = 1.4, NumSides = 28, Radius = 9, Color = Color3.new(1, 1, 1), Transparency = 0.95, ZIndex = 999 })
     Runtime.CursorCenterOutline = newDrawing("Circle", { Visible = false, Filled = true, NumSides = 16, Radius = 3.2, Color = Color3.new(0, 0, 0), Transparency = 0.9, ZIndex = 1000 })
@@ -4103,20 +4135,21 @@ if Window then
     CombatTab:AddSection("Aimbot")
     CombatTab:AddToggle("Aimbot Enabled", State.AimbotEnabled, function(v) State.AimbotEnabled = v end)
     CombatTab:AddDropdown("Aimbot Method", { "Camera CFrame", "Mouse (mousemoverel)" }, State.AimbotMethod, function(v) State.AimbotMethod = v end)
+    CombatTab:AddDropdown("Aimbot Key Mode", { "Hold Right Click", "Hold Left Click", "Always On" }, State.AimbotKeyMode, function(v) State.AimbotKeyMode = v end)
     CombatTab:AddDropdown("Target Part", { "Head", "UpperTorso", "HumanoidRootPart", "Closest" }, State.AimbotTargetPart, function(v) State.AimbotTargetPart = v end)
     CombatTab:AddToggle("Team Check", State.AimbotTeamCheck, function(v) State.AimbotTeamCheck = v end)
     CombatTab:AddToggle("Visible Check", State.AimbotVisibleCheck, function(v) State.AimbotVisibleCheck = v end)
     CombatTab:AddToggle("Wallbang", State.AimbotWallbang, function(v) State.AimbotWallbang = v end)
-    CombatTab:AddSlider("Aimbot FOV", 20, 400, State.AimbotFOV, function(v) State.AimbotFOV = v; updateFOVCircles() end)
-    CombatTab:AddToggle("Show Aimbot FOV", State.AimbotShowFOV, function(v) State.AimbotShowFOV = v; updateFOVCircles() end)
-    CombatTab:AddColorPicker("Aimbot FOV Color", State.AimbotFOVColor, function(col) State.AimbotFOVColor = col; updateFOVCircles() end)
+    CombatTab:AddSlider("Aimbot FOV", 20, 400, State.AimbotFOV, function(v) State.AimbotFOV = v end)
+    CombatTab:AddToggle("Show Aimbot FOV", State.AimbotShowFOV, function(v) State.AimbotShowFOV = v end)
+    CombatTab:AddColorPicker("Aimbot FOV Color", State.AimbotFOVColor, function(c) State.AimbotFOVColor = c end)
     CombatTab:AddSlider("Smoothness", 1, 20, State.AimbotSmoothness, function(v) State.AimbotSmoothness = v end)
 
     CombatTab:AddSection("Silent Aim & Trigger")
-    CombatTab:AddToggle("Silent Aim", State.SilentAimEnabled, function(v) State.SilentAimEnabled = v; updateFOVCircles() end)
-    CombatTab:AddSlider("Silent FOV", 20, 400, State.SilentAimFOV, function(v) State.SilentAimFOV = v; updateFOVCircles() end)
-    CombatTab:AddToggle("Show Silent FOV", State.SilentAimShowFOV, function(v) State.SilentAimShowFOV = v; updateFOVCircles() end)
-    CombatTab:AddColorPicker("Silent FOV Color", State.SilentAimFOVColor, function(col) State.SilentAimFOVColor = col; updateFOVCircles() end)
+    CombatTab:AddToggle("Silent Aim", State.SilentAimEnabled, function(v) State.SilentAimEnabled = v end)
+    CombatTab:AddSlider("Silent FOV", 20, 400, State.SilentAimFOV, function(v) State.SilentAimFOV = v end)
+    CombatTab:AddToggle("Show Silent FOV", State.SilentAimShowFOV, function(v) State.SilentAimShowFOV = v end)
+    CombatTab:AddColorPicker("Silent FOV Color", State.SilentAimFOVColor, function(c) State.SilentAimFOVColor = c end)
     CombatTab:AddSlider("Hitchance %", 1, 100, State.SilentAimHitchance, function(v) State.SilentAimHitchance = v end)
     CombatTab:AddToggle("Triggerbot", State.TriggerbotEnabled, function(v) State.TriggerbotEnabled = v end)
     CombatTab:AddSlider("Trigger Delay (ms)", 0, 250, State.TriggerbotDelayMs, function(v) State.TriggerbotDelayMs = v end)
@@ -4169,6 +4202,64 @@ if Window then
     end)
     MiscTab:AddToggle("Fullbright", State.Fullbright, function(v) State.Fullbright = v; applyWorldVisuals() end)
 
+    local DebugTab = Window:AddTab("Debug")
+    DebugTab:AddSection("Debug Filters & Actions")
+    DebugTab:AddToggle("Log Feature Toggles", State.DebugLogToggles, function(v) State.DebugLogToggles = v end)
+    DebugTab:AddToggle("Log Player Detection (Aim/Silent)", State.DebugLogAim, function(v) State.DebugLogAim = v end)
+    DebugTab:AddToggle("Log Kills", State.DebugLogKills, function(v) State.DebugLogKills = v end)
+    DebugTab:AddButton("Copy All Logs", function()
+        local fullText = table.concat(Runtime.DebugLogs, "\n")
+        if type(setclipboard) == "function" then
+            pcall(setclipboard, fullText)
+            pushDebugLog("DEBUG", "Copied " .. tostring(#Runtime.DebugLogs) .. " log lines to clipboard.")
+        else
+            pushDebugLog("DEBUG", "setclipboard unavailable; select text directly in log box below.")
+        end
+    end)
+    DebugTab:AddButton("Clear Logs", function()
+        table.clear(Runtime.DebugLogs)
+        refreshDebugBox()
+    end)
+
+    DebugTab:AddSection("Live Log Output")
+    local debugPage = Window.Tabs[#Window.Tabs] and Window.Tabs[#Window.Tabs].Page
+    if debugPage then
+        local logBoxFrame = Instance.new("Frame")
+        logBoxFrame.Size = UDim2.new(1, 0, 0, 175)
+        logBoxFrame.BackgroundColor3 = Theme.Sidebar
+        logBoxFrame.BorderSizePixel = 0
+        logBoxFrame.Parent = debugPage
+        makeCorner(logBoxFrame, 6)
+        makeStroke(logBoxFrame, Theme.Border, 1)
+
+        local logScroll = Instance.new("ScrollingFrame")
+        logScroll.Size = UDim2.new(1, -10, 1, -10)
+        logScroll.Position = UDim2.new(0, 5, 0, 5)
+        logScroll.BackgroundTransparency = 1
+        logScroll.BorderSizePixel = 0
+        logScroll.ScrollBarThickness = 3
+        logScroll.ScrollBarImageColor3 = Theme.Accent
+        logScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+        logScroll.AutomaticCanvasSize = Enum.AutomaticSize.XY
+        logScroll.Parent = logBoxFrame
+
+        local logLabel = Instance.new("TextBox")
+        logLabel.Size = UDim2.new(1, -6, 0, 0)
+        logLabel.AutomaticSize = Enum.AutomaticSize.XY
+        logLabel.BackgroundTransparency = 1
+        logLabel.ClearTextOnFocus = false
+        logLabel.MultiLine = true
+        logLabel.TextEditable = false
+        logLabel.Text = table.concat(Runtime.DebugLogs, "\n")
+        logLabel.TextColor3 = Theme.Text
+        logLabel.Font = Enum.Font.Code
+        logLabel.TextSize = 11
+        logLabel.TextXAlignment = Enum.TextXAlignment.Left
+        logLabel.TextYAlignment = Enum.TextYAlignment.Top
+        logLabel.Parent = logScroll
+        Runtime.DebugLogLabel = logLabel
+    end
+
     local SettingsTab = Window:AddTab("Settings")
     SettingsTab:AddSection("Menu & Window")
     SettingsTab:AddToggle("Menu Cursor", State.MenuCursorEnabled, function(v) State.MenuCursorEnabled = v end)
@@ -4206,3 +4297,5 @@ if Window then
         unloadAevix()
     end, true)
 end
+
+pushDebugLog("INIT", "aevix initialized.")
