@@ -1,10 +1,23 @@
-if typeof(getgenv) == "function" then
-    local prevUnload = getgenv().__aevixUnload
+local function safeTypeof(v)
+    if type(typeof) == "function" then
+        return typeof(v)
+    end
+    return type(v)
+end
+
+local okEnv, env = pcall(function()
+    if safeTypeof(getgenv) == "function" then
+        return getgenv()
+    end
+    return nil
+end)
+
+if okEnv and type(env) == "table" then
+    local prevUnload = env.__aevixUnload
     if type(prevUnload) == "function" then
         pcall(prevUnload)
     end
 end
-
 --// Services
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
