@@ -1,8 +1,3 @@
-
-
-
-A(z) LUA ikonja
-aevix_fixed
 local function safeTypeof(v)
     if type(typeof) == "function" then
         local ok, t = pcall(typeof, v)
@@ -11,6 +6,13 @@ local function safeTypeof(v)
         end
     end
     return type(v)
+end
+
+local function safeCall(fn, ...)
+    if type(fn) ~= "function" then
+        return false, nil
+    end
+    return pcall(fn, ...)
 end
 
 local okPrev, envPrev = pcall(function()
@@ -49,8 +51,25 @@ local function safeRequire(inst)
     return nil
 end
 
-local Controllers = ReplicatedStorage:WaitForChild("Controllers", 10)
-local Components = ReplicatedStorage:WaitForChild("Components", 10)
+local function safeWaitChild(parent, name, timeout)
+    if not parent then
+        return nil
+    end
+    local found = parent:FindFirstChild(name)
+    if found then
+        return found
+    end
+    if type(parent.WaitForChild) == "function" then
+        local ok, res = pcall(parent.WaitForChild, parent, name, timeout or 5)
+        if ok then
+            return res
+        end
+    end
+    return nil
+end
+
+local Controllers = safeWaitChild(ReplicatedStorage, "Controllers", 10)
+local Components = safeWaitChild(ReplicatedStorage, "Components", 10)
 local Common = Components and Components:FindFirstChild("Common")
 local Shared = ReplicatedStorage:FindFirstChild("Shared")
 local Classes = ReplicatedStorage:FindFirstChild("Classes")
@@ -317,7 +336,6 @@ local Runtime = {
     ReloadHookedAnimators = setmetatable({}, { __mode = "k" }),
 }
 
---// Safe Debug Logging (avoids 'lacking capability Plugin' in restricted threads)
 local function refreshDebugBox()
     Runtime.DebugDirty = true
     task.defer(function()
@@ -401,9 +419,10 @@ local function logSilentAction(targetName, partName, dist)
     )
 end
 
---// Utility Helpers
 local function addConnection(conn)
-    table.insert(Runtime.Connections, conn)
+    if conn then
+        table.insert(Runtime.Connections, conn)
+    end
     return conn
 end
 
@@ -438,7 +457,7 @@ local function isEnemyParticipant(participant)
 end
 
 local function getLocalCharacterModel()
-    if CharacterResolver and CharacterResolver.getLocalCharacter then
+    if CharacterResolver and type(CharacterResolver.getLocalCharacter) == "function" then
         local ok, res = pcall(CharacterResolver.getLocalCharacter)
         if ok and res then
             return res
@@ -589,7 +608,7 @@ local function resolveParticipantCharacter(participant)
         return nil, false
     end
     local char = nil
-    if Participants and Participants.Character then
+    if Participants and type(Participants.Character) == "function" then
         local ok, res = pcall(Participants.Character, participant)
         if ok and res then
             char = res
@@ -601,8 +620,8 @@ local function resolveParticipantCharacter(participant)
     if not char then
         local chars = Workspace:FindFirstChild("Characters")
         if chars then
-            local pname = Participants and Participants.Name and Participants.Name(participant) or participant.Name
-            char = chars:FindFirstChild(pname)
+            local pname = (Participants and type(Participants.Name) == "function" and Participants.Name(participant)) or participant.Name
+            char = pname and chars:FindFirstChild(pname)
             if not char and participant:GetAttribute("CombatantId") ~= nil then
                 local cid = participant:GetAttribute("CombatantId")
                 for _, c in ipairs(chars:GetChildren()) do
@@ -624,8 +643,8 @@ local function resolveParticipantCharacter(participant)
     if State.ESPShowPVS then
         local pvs = ReplicatedStorage:FindFirstChild("_PVS_CulledCharacters")
         if pvs then
-            local pname = Participants and Participants.Name and Participants.Name(participant) or participant.Name
-            local culled = pvs:FindFirstChild(pname)
+            local pname = (Participants and type(Participants.Name) == "function" and Participants.Name(participant)) or participant.Name
+            local culled = pname and pvs:FindFirstChild(pname)
             if not culled and participant:GetAttribute("CombatantId") ~= nil then
                 local cid = participant:GetAttribute("CombatantId")
                 for _, c in ipairs(pvs:GetChildren()) do
@@ -643,10 +662,9 @@ local function resolveParticipantCharacter(participant)
     return nil, false
 end
 
---// Safe Wallcheck & Ballistics Helpers
 local function buildRayIgnoreList(extraModel)
     local ignore = {}
-    if GetRayIgnore then
+    if type(GetRayIgnore) == "function" then
         local ok, list = pcall(GetRayIgnore)
         if ok and type(list) == "table" then
             ignore = list
@@ -698,8 +716,11 @@ local function isPartTransparentOrAccessory(part)
     if part:FindFirstAncestorWhichIsA("Accessory") ~= nil then
         return true
     end
-    if part:HasTag("CharacterAccessory") then
-        return true
+    if type(part.HasTag) == "function" then
+        local ok, tagged = pcall(part.HasTag, part, "CharacterAccessory")
+        if ok and tagged then
+            return true
+        end
     end
     if part.Name == "CollisionCapsule" or part.Name == "HumanoidRootPart" then
         return true
@@ -721,7 +742,9 @@ local function isPositionVisible(origin, targetPos, targetModel)
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.IgnoreWater = true
-    params.CollisionGroup = "Bullet"
+    pcall(function()
+        params.CollisionGroup = "Bullet"
+    end)
     params.FilterDescendantsInstances = filter
 
     local curOrigin = origin
@@ -732,15 +755,15 @@ local function isPositionVisible(origin, targetPos, targetModel)
         if remaining <= 0.05 then
             return true
         end
-        local result = Workspace:Raycast(curOrigin, dir * remaining, params)
-        if not result then
+        local okRay, result = pcall(Workspace.Raycast, Workspace, curOrigin, dir * remaining, params)
+        if not okRay or not result then
             return true
         end
         local hitPart = result.Instance
-        if targetModel and hitPart:IsDescendantOf(targetModel) then
+        if targetModel and hitPart and hitPart:IsDescendantOf(targetModel) then
             return true
         end
-        if isPartTransparentOrAccessory(hitPart) or (not hitPart.CanCollide and hitPart.Transparency >= 0.9) then
+        if isPartTransparentOrAccessory(hitPart) or (hitPart and not hitPart.CanCollide and hitPart.Transparency >= 0.9) then
             table.insert(filter, hitPart)
             params.FilterDescendantsInstances = filter
             local step = (result.Position - curOrigin).Magnitude + 0.02
@@ -762,7 +785,7 @@ local function getCurrentWeaponWallbangInfo()
         end
     end
     local props = eq and eq.Properties
-    if not props and eq and type(eq.Name) == "string" and GetWeaponProperties then
+    if not props and eq and type(eq.Name) == "string" and type(GetWeaponProperties) == "function" then
         local ok, p = pcall(GetWeaponProperties, eq.Name)
         if ok then
             props = p
@@ -834,8 +857,8 @@ local function evaluateShotToPart(origin, targetPos, targetModel, partName, targ
     end
 
     local ignore = buildRayIgnoreList(nil)
-    local rawHits = RaycastMod.castThroughDistance(origin, delta.Unit * math.min(dist + 2, maxRange), pen, ignore)
-    if type(rawHits) ~= "table" or #rawHits == 0 then
+    local okHits, rawHits = pcall(RaycastMod.castThroughDistance, origin, delta.Unit * math.min(dist + 2, maxRange), pen, ignore)
+    if not okHits or type(rawHits) ~= "table" or #rawHits == 0 then
         return false, false, 0, false
     end
 
@@ -969,7 +992,7 @@ local function collectTargets(includeTeammates, includeZombies, allowPVS)
     local camPos = cam and cam.CFrame.Position
 
     local allParticipants = {}
-    if Participants and Participants.GetAll then
+    if Participants and type(Participants.GetAll) == "function" then
         local ok, list = pcall(Participants.GetAll)
         if ok and type(list) == "table" then
             allParticipants = list
@@ -987,8 +1010,8 @@ local function collectTargets(includeTeammates, includeZombies, allowPVS)
                     local root = getRootPart(model)
                     if root and isFiniteVector3(root.Position) then
                         local dist = camPos and (root.Position - camPos).Magnitude or 0
-                        local name = (Participants and Participants.DisplayName and Participants.DisplayName(p)) or p.Name
-                        local isBot = (Participants and Participants.IsBot and Participants.IsBot(p)) or not p:IsA("Player")
+                        local name = (Participants and type(Participants.DisplayName) == "function" and Participants.DisplayName(p)) or p.Name
+                        local isBot = (Participants and type(Participants.IsBot) == "function" and Participants.IsBot(p)) or not p:IsA("Player")
                         table.insert(out, {
                             Kind = isBot and "Bot" or "Player",
                             Participant = p,
@@ -1046,7 +1069,7 @@ local function collectTargets(includeTeammates, includeZombies, allowPVS)
     return out
 end
 
-local function isEntityConfirmedDead(key, entryInfo)
+local function isEntityConfirmedDead(_, entryInfo)
     local p = entryInfo.Participant
     local m = entryInfo.Model
 
@@ -1101,9 +1124,10 @@ local function pollKillLogs()
             local key = "P:" .. tostring(p)
             activeKeys[key] = true
             local rec = Runtime.EntityKillState[key]
+            local displayName = (Participants and type(Participants.DisplayName) == "function" and Participants.DisplayName(p)) or p.Name
             if not rec then
                 rec = {
-                    Name = (Participants and Participants.DisplayName and Participants.DisplayName(p)) or p.Name,
+                    Name = displayName,
                     Side = isEnemyParticipant(p) and "Enemy" or "Team",
                     Participant = p,
                     Model = nil,
@@ -1112,7 +1136,7 @@ local function pollKillLogs()
                 }
                 Runtime.EntityKillState[key] = rec
             else
-                rec.Name = (Participants and Participants.DisplayName and Participants.DisplayName(p)) or p.Name
+                rec.Name = displayName
                 rec.Side = isEnemyParticipant(p) and "Enemy" or "Team"
                 rec.Participant = p
             end
@@ -1593,7 +1617,7 @@ local function resolveCharacterOwnerParticipant(model)
         return plr
     end
     local cid = model:GetAttribute("CombatantId")
-    if cid ~= nil and Participants and Participants.GetAll then
+    if cid ~= nil and Participants and type(Participants.GetAll) == "function" then
         local ok, list = pcall(Participants.GetAll)
         if ok and type(list) == "table" then
             for _, p in ipairs(list) do
@@ -1663,7 +1687,7 @@ local function isAllyOrLocalSound(worldPos, parentInst, tag)
         local nearestAlly = math.huge
         local nearestEnemy = math.huge
         local list = nil
-        if Participants and Participants.GetAll then
+        if Participants and type(Participants.GetAll) == "function" then
             local ok, res = pcall(Participants.GetAll)
             if ok and type(res) == "table" then
                 list = res
@@ -1953,7 +1977,7 @@ local function renderSoundAndFOWOverlays(cam)
         local camPos = cam.CFrame.Position
         local slot = 0
         local list = Players:GetPlayers()
-        if Participants and Participants.GetAll then
+        if Participants and type(Participants.GetAll) == "function" then
             local ok, res = pcall(Participants.GetAll)
             if ok and type(res) == "table" then
                 list = res
@@ -1980,7 +2004,7 @@ local function renderSoundAndFOWOverlays(cam)
                                             }
                                             Runtime.FOWSpawnDrawPool[slot] = item
                                         end
-                                        local name = (Participants and Participants.DisplayName and Participants.DisplayName(p)) or p.Name
+                                        local name = (Participants and type(Participants.DisplayName) == "function" and Participants.DisplayName(p)) or p.Name
                                         local p2 = Vector2.new(sp.X, sp.Y)
                                         if item.Dot then
                                             item.Dot.Position = p2
@@ -2341,11 +2365,22 @@ local function installHooks()
         return false, "hookfunction/newcclosure unavailable"
     end
 
+    local function tryHook(name, targetFn, hookFn)
+        if type(targetFn) ~= "function" then
+            return
+        end
+        local ok, origOrErr = pcall(hookfunction, targetFn, newcclosure(hookFn))
+        if ok and type(origOrErr) == "function" then
+            Runtime.HookOriginals[name] = { fn = targetFn, orig = origOrErr }
+        end
+        return ok and type(origOrErr) == "function" and origOrErr or nil
+    end
+
     if BulletClass and type(BulletClass._performRaycast) == "function" then
         local origPerformRaycast
-        origPerformRaycast = hookfunction(BulletClass._performRaycast, newcclosure(function(self, spreadDeg, ...)
-            if not State.HooksActive then
-                return origPerformRaycast(self, spreadDeg, ...)
+        origPerformRaycast = tryHook("PerformRaycast", BulletClass._performRaycast, function(self, spreadDeg, ...)
+            if not State.HooksActive or type(origPerformRaycast) ~= "function" then
+                return type(origPerformRaycast) == "function" and origPerformRaycast(self, spreadDeg, ...) or nil
             end
 
             local effectiveSpread = spreadDeg or 0
@@ -2368,7 +2403,7 @@ local function installHooks()
                         TargetZombies = State.SilentAimTargetZombies,
                     })
                     local cam = Workspace.CurrentCamera
-                    if target and part and aimPos and cam and RaycastMod and RaycastMod.castThroughDistance then
+                    if target and part and aimPos and cam and RaycastMod and type(RaycastMod.castThroughDistance) == "function" then
                         local vp = cam.ViewportSize * 0.5
                         local centerRay = cam:ViewportPointToRay(vp.X, vp.Y)
                         local origin = centerRay.Origin
@@ -2379,17 +2414,20 @@ local function installHooks()
                             logSilentAction(target.Name, part.Name, target.Distance)
 
                             local lookVec = delta.Unit
-                            local ignore = (GetRayIgnore and GetRayIgnore()) or {}
+                            local ignore = (type(GetRayIgnore) == "function" and select(2, pcall(GetRayIgnore))) or {}
+                            if type(ignore) ~= "table" then
+                                ignore = {}
+                            end
                             local range = self.Properties.Range or 500
                             local pen = self.Properties.Penetration or 0
-                            local rawHits = RaycastMod.castThroughDistance(origin, lookVec * range, pen, ignore)
+                            local okHits, rawHits = pcall(RaycastMod.castThroughDistance, origin, lookVec * range, pen, ignore)
                             local out = {
                                 Distance = range,
                                 Origin = origin,
                                 Direction = lookVec,
                                 Hits = {},
                             }
-                            local first = rawHits and rawHits[1]
+                            local first = okHits and rawHits and rawHits[1]
                             if first and first.position then
                                 out.Distance = (first.position - origin).Magnitude
                                 for i = 1, #rawHits do
@@ -2412,27 +2450,28 @@ local function installHooks()
             end
 
             return origPerformRaycast(self, effectiveSpread, ...)
-        end))
-        Runtime.HookOriginals.PerformRaycast = { fn = BulletClass._performRaycast, orig = origPerformRaycast }
+        end)
     end
 
     if BulletClass and type(BulletClass.getMovementSpreadForConfig) == "function" then
         local origMoveSpread
-        origMoveSpread = hookfunction(BulletClass.getMovementSpreadForConfig, newcclosure(function(self, cfg, ...)
-            if not State.HooksActive then
-                return origMoveSpread(self, cfg, ...)
+        origMoveSpread = tryHook("MoveSpread", BulletClass.getMovementSpreadForConfig, function(self, cfg, ...)
+            if not State.HooksActive or type(origMoveSpread) ~= "function" then
+                return type(origMoveSpread) == "function" and origMoveSpread(self, cfg, ...) or 0
             end
             if shouldZeroSpreadForShot(self) then
                 return 0
             end
             return origMoveSpread(self, cfg, ...)
-        end))
-        Runtime.HookOriginals.MoveSpread = { fn = BulletClass.getMovementSpreadForConfig, orig = origMoveSpread }
+        end)
     end
 
     if CameraController and type(CameraController.setWeaponRecoil) == "function" then
         local origSetRecoil
-        origSetRecoil = hookfunction(CameraController.setWeaponRecoil, newcclosure(function(profile, scale, ...)
+        origSetRecoil = tryHook("SetRecoil", CameraController.setWeaponRecoil, function(profile, scale, ...)
+            if type(origSetRecoil) ~= "function" then
+                return nil
+            end
             if State.HooksActive and State.NoRecoil and type(profile) == "table" then
                 local zeroProfile = {
                     Damper = profile.Damper or 1,
@@ -2442,19 +2481,19 @@ local function installHooks()
                 return origSetRecoil(zeroProfile, 0, ...)
             end
             return origSetRecoil(profile, scale, ...)
-        end))
-        Runtime.HookOriginals.SetRecoil = { fn = CameraController.setWeaponRecoil, orig = origSetRecoil }
+        end)
     end
 
     if CameraController and type(CameraController.weaponKick) == "function" then
         local origWeaponKick
-        origWeaponKick = hookfunction(CameraController.weaponKick, newcclosure(function(rotKick, posKick, ...)
+        origWeaponKick = tryHook("WeaponKick", CameraController.weaponKick, function(rotKick, posKick, ...)
             if State.HooksActive and State.NoRecoil then
                 return
             end
-            return origWeaponKick(rotKick, posKick, ...)
-        end))
-        Runtime.HookOriginals.WeaponKick = { fn = CameraController.weaponKick, orig = origWeaponKick }
+            if type(origWeaponKick) == "function" then
+                return origWeaponKick(rotKick, posKick, ...)
+            end
+        end)
     end
 
     if CharacterClass and type(CharacterClass.SampleInput) == "function" then
@@ -2473,7 +2512,10 @@ local function installHooks()
         local SPRINT_BIT = (MV2Buttons and MV2Buttons.Sprint) or 16
 
         local origSampleInput
-        origSampleInput = hookfunction(CharacterClass.SampleInput, newcclosure(function(self, frameCtx, ...)
+        origSampleInput = tryHook("SampleInput", CharacterClass.SampleInput, function(self, frameCtx, ...)
+            if type(origSampleInput) ~= "function" then
+                return nil
+            end
             if not State.HooksActive or not self then
                 return origSampleInput(self, frameCtx, ...)
             end
@@ -2523,8 +2565,8 @@ local function installHooks()
                     rp.FilterType = Enum.RaycastFilterType.Exclude
                     rp.IgnoreWater = true
                     rp.FilterDescendantsInstances = filter
-                    local hit = Workspace:Raycast(probeStart, Vector3.new(0, -4.2, 0), rp)
-                    if not hit then
+                    local okRay, hit = pcall(Workspace.Raycast, Workspace, probeStart, Vector3.new(0, -4.2, 0), rp)
+                    if okRay and not hit then
                         cmd.Buttons = setButtonBit(cmd.Buttons or 0, JUMP_BIT, true)
                     end
                 end
@@ -2578,14 +2620,13 @@ local function installHooks()
             end
 
             return cmd
-        end))
-        Runtime.HookOriginals.SampleInput = { fn = CharacterClass.SampleInput, orig = origSampleInput }
+        end)
     end
 
     if CameraController and type(CameraController.updateCamera) == "function" then
         local origUpdateCamera
-        origUpdateCamera = hookfunction(CameraController.updateCamera, newcclosure(function(customCF, ...)
-            local res = origUpdateCamera(customCF, ...)
+        origUpdateCamera = tryHook("CameraUpdate", CameraController.updateCamera, function(customCF, ...)
+            local res = type(origUpdateCamera) == "function" and origUpdateCamera(customCF, ...) or nil
             if not State.HooksActive then
                 return res
             end
@@ -2625,7 +2666,7 @@ local function installHooks()
                 end
 
                 local ignoreList = { localChar, cam }
-                if GetRayIgnore then
+                if type(GetRayIgnore) == "function" then
                     local okIg, gameIg = pcall(GetRayIgnore)
                     if okIg and type(gameIg) == "table" then
                         for _, item in ipairs(gameIg) do
@@ -2636,8 +2677,8 @@ local function installHooks()
                 Runtime.ThirdPersonRayParams.FilterDescendantsInstances = ignoreList
 
                 local delta = targetPos - eyeCF.Position
-                local hit = Workspace:Raycast(eyeCF.Position, delta, Runtime.ThirdPersonRayParams)
-                if hit and hit.Position then
+                local okRay, hit = pcall(Workspace.Raycast, Workspace, eyeCF.Position, delta, Runtime.ThirdPersonRayParams)
+                if okRay and hit and hit.Position then
                     local safeDist = math.max((hit.Position - eyeCF.Position).Magnitude - 0.5, 0.5)
                     targetPos = eyeCF.Position + delta.Unit * safeDist
                 end
@@ -2646,50 +2687,53 @@ local function installHooks()
             end
 
             return res
-        end))
-        Runtime.HookOriginals.CameraUpdate = { fn = CameraController.updateCamera, orig = origUpdateCamera }
+        end)
     end
 
     if CreateVoxelSmoke and type(CreateVoxelSmoke.Create) == "function" then
         local origSmokeCreate
-        origSmokeCreate = hookfunction(CreateVoxelSmoke.Create, newcclosure(function(...)
+        origSmokeCreate = tryHook("SmokeCreate", CreateVoxelSmoke.Create, function(...)
             if State.HooksActive and State.NoSmoke then
                 return
             end
-            return origSmokeCreate(...)
-        end))
-        Runtime.HookOriginals.SmokeCreate = { fn = CreateVoxelSmoke.Create, orig = origSmokeCreate }
+            if type(origSmokeCreate) == "function" then
+                return origSmokeCreate(...)
+            end
+        end)
     end
 
     if CreateVoxelSmoke and type(CreateVoxelSmoke.DoesRayIntersectActiveSmoke) == "function" then
         local origSmokeRay
-        origSmokeRay = hookfunction(CreateVoxelSmoke.DoesRayIntersectActiveSmoke, newcclosure(function(...)
+        origSmokeRay = tryHook("SmokeRay", CreateVoxelSmoke.DoesRayIntersectActiveSmoke, function(...)
             if State.HooksActive and State.NoSmoke then
                 return false
             end
-            return origSmokeRay(...)
-        end))
-        Runtime.HookOriginals.SmokeRay = { fn = CreateVoxelSmoke.DoesRayIntersectActiveSmoke, orig = origSmokeRay }
+            if type(origSmokeRay) == "function" then
+                return origSmokeRay(...)
+            end
+            return false
+        end)
     end
 
     if SoundClass and type(SoundClass.PlaySoundAtPosition) == "function" then
         local origPlayAtPos
-        origPlayAtPos = hookfunction(SoundClass.PlaySoundAtPosition, newcclosure(function(self, opts, ...)
+        origPlayAtPos = tryHook("SoundPlayAtPos", SoundClass.PlaySoundAtPosition, function(self, opts, ...)
             if State.HooksActive and State.ESPEnabled and State.ESPSoundEnabled and type(opts) == "table" then
                 local clsName = (type(opts.Class) == "string" and opts.Class ~= "" and opts.Class)
                     or (self and self.Sounds and self.Sounds.Name)
                     or ""
                 pcall(recordSoundEvent, opts.Position, clsName, opts.Name, nil)
             end
-            return origPlayAtPos(self, opts, ...)
-        end))
-        Runtime.HookOriginals.SoundPlayAtPos = { fn = SoundClass.PlaySoundAtPosition, orig = origPlayAtPos }
+            if type(origPlayAtPos) == "function" then
+                return origPlayAtPos(self, opts, ...)
+            end
+        end)
     end
 
     if SoundClass and type(SoundClass.play) == "function" then
         local origSoundPlay
-        origSoundPlay = hookfunction(SoundClass.play, newcclosure(function(self, opts, ...)
-            local snd = origSoundPlay(self, opts, ...)
+        origSoundPlay = tryHook("SoundPlay", SoundClass.play, function(self, opts, ...)
+            local snd = type(origSoundPlay) == "function" and origSoundPlay(self, opts, ...) or nil
             if State.HooksActive and State.ESPEnabled and State.ESPSoundEnabled and type(opts) == "table" then
                 pcall(function()
                     local parentInst = (snd and snd.Parent) or opts.Parent
@@ -2710,13 +2754,12 @@ local function installHooks()
                 end)
             end
             return snd
-        end))
-        Runtime.HookOriginals.SoundPlay = { fn = SoundClass.play, orig = origSoundPlay }
+        end)
     end
 
     if RadarMod and type(RadarMod.UpdatePlayerIcons) == "function" then
         local origRadarUpdate
-        origRadarUpdate = hookfunction(RadarMod.UpdatePlayerIcons, newcclosure(function(self, ...)
+        origRadarUpdate = tryHook("RadarUpdate", RadarMod.UpdatePlayerIcons, function(self, ...)
             if State.HooksActive and State.RadarReveal and type(self) == "table" then
                 if type(self.EnemyVisibilityCache) ~= "table" then
                     self.EnemyVisibilityCache = {}
@@ -2741,9 +2784,10 @@ local function installHooks()
                     end
                 end
             end
-            return origRadarUpdate(self, ...)
-        end))
-        Runtime.HookOriginals.RadarUpdate = { fn = RadarMod.UpdatePlayerIcons, orig = origRadarUpdate }
+            if type(origRadarUpdate) == "function" then
+                return origRadarUpdate(self, ...)
+            end
+        end)
     end
 
     return true
@@ -2817,7 +2861,9 @@ local function checkCrosshairTarget(cam)
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.IgnoreWater = true
-    params.CollisionGroup = "Bullet"
+    pcall(function()
+        params.CollisionGroup = "Bullet"
+    end)
     params.FilterDescendantsInstances = filter
 
     local curOrigin = ray.Origin
@@ -2825,8 +2871,8 @@ local function checkCrosshairTarget(cam)
     local remaining = 600
 
     for _ = 1, 6 do
-        local res = Workspace:Raycast(curOrigin, dir * remaining, params)
-        if not res then
+        local okRay, res = pcall(Workspace.Raycast, Workspace, curOrigin, dir * remaining, params)
+        if not okRay or not res then
             return nil
         end
         local hit = res.Instance
@@ -2850,8 +2896,8 @@ local function checkCrosshairTarget(cam)
         local pen = wInfo and wInfo.Penetration or 0
         local maxRange = wInfo and wInfo.Range or 1200
         if pen > 0 then
-            local rawHits = RaycastMod.castThroughDistance(ray.Origin, dir * math.min(600, maxRange), pen, buildRayIgnoreList(nil))
-            if type(rawHits) == "table" and #rawHits > 0 then
+            local okHits, rawHits = pcall(RaycastMod.castThroughDistance, ray.Origin, dir * math.min(600, maxRange), pen, buildRayIgnoreList(nil))
+            if okHits and type(rawHits) == "table" and #rawHits > 0 then
                 local wallCount = 0
                 local lastWall = nil
                 for _, h in ipairs(rawHits) do
@@ -2885,7 +2931,7 @@ local function checkCrosshairTarget(cam)
     return nil
 end
 
---// Visuals System: World, Materials, Chams, Hands & Weapon Chams, Third Person
+--// Visuals System
 local function captureProps(inst, propNames)
     local out = {}
     for _, p in ipairs(propNames) do
@@ -3454,23 +3500,27 @@ local function stepVisuals()
     local tpNow = State.ThirdPersonEnabled == true and isOwnGameplay
     if tpNow then
         Runtime.LastThirdPersonActive = true
-        if LocalPlayer.CameraMode ~= Enum.CameraMode.Classic then
+        if LocalPlayer and LocalPlayer.CameraMode ~= Enum.CameraMode.Classic then
             LocalPlayer.CameraMode = Enum.CameraMode.Classic
             Runtime.NeedRestoreFirstPerson = true
         end
-        for _, desc in ipairs(localChar:GetDescendants()) do
-            if (desc:IsA("BasePart") or desc:IsA("Decal")) and not desc:FindFirstAncestorOfClass("Tool") then
-                if desc:IsA("Decal") or (desc.Name ~= "HumanoidRootPart" and desc.Transparency < 0.98) then
-                    desc.LocalTransparencyModifier = 0
+        if localChar then
+            for _, desc in ipairs(localChar:GetDescendants()) do
+                if (desc:IsA("BasePart") or desc:IsA("Decal")) and not desc:FindFirstAncestorOfClass("Tool") then
+                    if desc:IsA("Decal") or (desc.Name ~= "HumanoidRootPart" and desc.Transparency < 0.98) then
+                        desc.LocalTransparencyModifier = 0
+                    end
                 end
             end
         end
-        for _, child in ipairs(cam:GetChildren()) do
-            if child:IsA("Model") then
-                for _, desc in ipairs(child:GetDescendants()) do
-                    if desc:IsA("BasePart") or desc:IsA("Decal") then
-                        desc.LocalTransparencyModifier = 1
-                        table.insert(Runtime.HiddenViewmodelParts, desc)
+        if cam then
+            for _, child in ipairs(cam:GetChildren()) do
+                if child:IsA("Model") then
+                    for _, desc in ipairs(child:GetDescendants()) do
+                        if desc:IsA("BasePart") or desc:IsA("Decal") then
+                            desc.LocalTransparencyModifier = 1
+                            table.insert(Runtime.HiddenViewmodelParts, desc)
+                        end
                     end
                 end
             end
@@ -3551,7 +3601,7 @@ local function stepOtherFeatures()
     stepInstantReload()
     pollKillLogs()
 
-    if State.NoFlash and FlashEffect and FlashEffect.IsFlashed and FlashEffect.CancelFlash then
+    if State.NoFlash and FlashEffect and type(FlashEffect.IsFlashed) == "function" and type(FlashEffect.CancelFlash) == "function" then
         local ok, flashed = pcall(FlashEffect.IsFlashed)
         if ok and flashed then
             pcall(FlashEffect.CancelFlash)
@@ -3572,7 +3622,7 @@ local function stepOtherFeatures()
 
     if isTriggerbotActive() and cam then
         local buyBlocked = Workspace:GetAttribute("GameState") == "Buy Period"
-            or (GameState and GameState.GetState and GameState.GetState() == "Buy Period")
+            or (GameState and type(GameState.GetState) == "function" and GameState.GetState() == "Buy Period")
         if not buyBlocked and isModelAlive(getLocalCharacterModel(), LocalPlayer) then
             local hitTarget = checkCrosshairTarget(cam)
             if not hitTarget and State.TriggerWithSilent and State.SilentAimEnabled and State.HooksActive then
@@ -3706,7 +3756,7 @@ local function stroke(parent, col, thick)
 end
 
 local function resolveGuiParent()
-    if safeTypeof(gethui) == "function" then
+    if type(gethui) == "function" then
         local ok, res = pcall(gethui)
         if ok and safeTypeof(res) == "Instance" then
             return res
@@ -3725,7 +3775,15 @@ local function resolveGuiParent()
             return coreGui
         end
     end
-    return LocalPlayer:WaitForChild("PlayerGui", 5)
+    if LocalPlayer then
+        local okPg, pg = pcall(function()
+            return LocalPlayer:FindFirstChild("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 5)
+        end)
+        if okPg and pg then
+            return pg
+        end
+    end
+    return nil
 end
 
 function LinoriaStyleUI:CreateWindow(opts)
@@ -4136,8 +4194,8 @@ function LinoriaStyleUI:CreateWindow(opts)
                     checkMark.Text = val and "v" or ""
                     lbl.TextColor3 = val and Palette.Text or Palette.MutedText
                     logToggle(label, val)
-                    if callback then
-                        callback(val)
+                    if type(callback) == "function" then
+                        pcall(callback, val)
                     end
                 end)
             end
@@ -4207,8 +4265,8 @@ function LinoriaStyleUI:CreateWindow(opts)
                     cur = math.floor((minV + (maxV - minV) * a) * 10 + 0.5) / 10
                     fill.Size = UDim2.new(a, 0, 1, 0)
                     numLbl.Text = tostring(cur)
-                    if callback then
-                        callback(cur)
+                    if type(callback) == "function" then
+                        pcall(callback, cur)
                     end
                 end
 
@@ -4348,8 +4406,8 @@ function LinoriaStyleUI:CreateWindow(opts)
                         end
                         closePop()
                         pushDebugLog("SELECT", string.format("%s -> %s", tostring(label), tostring(chosen)))
-                        if callback then
-                            callback(chosen)
+                        if type(callback) == "function" then
+                            pcall(callback, chosen)
                         end
                     end)
                 end
@@ -4527,8 +4585,8 @@ function LinoriaStyleUI:CreateWindow(opts)
                     local rad = math.clamp(s, 0, 1) * 44
                     local ang = h * math.pi * 2
                     knob.Position = UDim2.fromOffset(48 + math.cos(ang) * rad, 48 + math.sin(ang) * rad)
-                    if emit and callback then
-                        callback(curCol)
+                    if emit and type(callback) == "function" then
+                        pcall(callback, curCol)
                     end
                 end
 
@@ -4653,8 +4711,8 @@ function LinoriaStyleUI:CreateWindow(opts)
                 stroke(b, danger and Palette.Danger or Palette.Border, 1)
 
                 b.MouseButton1Click:Connect(function()
-                    if callback then
-                        callback()
+                    if type(callback) == "function" then
+                        pcall(callback)
                     end
                 end)
             end
@@ -4741,13 +4799,21 @@ local function unloadAevix()
         end)
         Runtime.Window = nil
     end
-    if safeTypeof(getgenv) == "function" and getgenv().__aevixUnload == unloadAevix then
-        getgenv().__aevixUnload = nil
+    local okG, gEnv = pcall(function()
+        return type(getgenv) == "function" and getgenv() or nil
+    end)
+    if okG and type(gEnv) == "table" and gEnv.__aevixUnload == unloadAevix then
+        gEnv.__aevixUnload = nil
     end
 end
 
-if safeTypeof(getgenv) == "function" then
-    getgenv().__aevixUnload = unloadAevix
+do
+    local okG, gEnv = pcall(function()
+        return type(getgenv) == "function" and getgenv() or nil
+    end)
+    if okG and type(gEnv) == "table" then
+        gEnv.__aevixUnload = unloadAevix
+    end
 end
 
 if HAS_DRAWING then
@@ -4759,13 +4825,15 @@ if HAS_DRAWING then
     Runtime.CursorCenterDot = newDrawing("Circle", { Visible = false, Filled = true, NumSides = 16, Radius = 2.0, Color = Color3.fromRGB(148, 86, 255), Transparency = 1, ZIndex = 1001 })
 end
 
-installHooks()
+pcall(installHooks)
 
-RunService:BindToRenderStep("aevix_Aimbot", Enum.RenderPriority.Camera.Value, function(dt)
-    if State.Unloaded then
-        return
-    end
-    stepAimbot(dt)
+pcall(function()
+    RunService:BindToRenderStep("aevix_Aimbot", Enum.RenderPriority.Camera.Value, function(dt)
+        if State.Unloaded then
+            return
+        end
+        pcall(stepAimbot, dt)
+    end)
 end)
 
 addConnection(RunService.RenderStepped:Connect(function()
@@ -4773,9 +4841,9 @@ addConnection(RunService.RenderStepped:Connect(function()
         return
     end
     local menuVis = State.MenuOpen and Runtime.Window and Runtime.Window.MainFrame and Runtime.Window.MainFrame.Visible == true
-    updateMenuCursor(menuVis)
-    updateESP(Workspace.CurrentCamera)
-    stepOtherFeatures()
+    pcall(updateMenuCursor, menuVis)
+    pcall(updateESP, Workspace.CurrentCamera)
+    pcall(stepOtherFeatures)
 end))
 
 local Window = LinoriaStyleUI:CreateWindow({
@@ -4848,7 +4916,7 @@ if Window then
     MoveBox:AddToggle("Edge Jump", State.EdgeJumpEnabled, function(v) State.EdgeJumpEnabled = v end)
     MoveBox:AddToggle("Auto Sprint", State.AutoSprintEnabled, function(v)
         State.AutoSprintEnabled = v
-        if not v and CharacterController and CharacterController.sprint then
+        if not v and CharacterController and type(CharacterController.sprint) == "function" then
             task.spawn(pcall, CharacterController.sprint, false)
         end
     end)
@@ -4892,7 +4960,7 @@ if Window then
         refreshDebugBox()
     end)
 
-    local LogOutBox, logBoxFrame = DebugTab:AddRightGroupbox("Live Log Output")
+    local _, logBoxFrame = DebugTab:AddRightGroupbox("Live Log Output")
     if logBoxFrame then
         local logContainer = Instance.new("Frame")
         logContainer.Size = UDim2.new(1, -12, 0, 175)
