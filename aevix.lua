@@ -285,6 +285,7 @@ local Runtime = {
     CloseActiveDropdown = nil,
     DebugLogs = {},
     DebugLogLabel = nil,
+    DebugDirty = false,
     LastAimLockSig = "",
     LastAimLockAt = 0,
     LastSilentLockSig = "",
@@ -295,18 +296,31 @@ local Runtime = {
     ReloadHookedAnimators = setmetatable({}, { __mode = "k" }),
 }
 
---// Debug Logging
+--// Safe Debug Logging (avoids 'lacking capability Plugin' in restricted threads)
 local function refreshDebugBox()
-    if Runtime.DebugLogLabel and Runtime.DebugLogLabel.Parent then
-        Runtime.DebugLogLabel.Text = table.concat(Runtime.DebugLogs, "\n")
-    end
+    Runtime.DebugDirty = true
+    task.defer(function()
+        if State.Unloaded or not Runtime.DebugDirty then
+            return
+        end
+        Runtime.DebugDirty = false
+        pcall(function()
+            local lbl = Runtime.DebugLogLabel
+            if lbl and lbl.Parent then
+                lbl.Text = table.concat(Runtime.DebugLogs, "\n")
+            end
+        end)
+    end)
 end
 
 local function pushDebugLog(category, message)
     if State.Unloaded then
         return
     end
-    local stamp = os.date("%H:%M:%S")
+    local okStamp, stamp = pcall(os.date, "%H:%M:%S")
+    if not okStamp then
+        stamp = "00:00:00"
+    end
     local line = string.format("[%s][%s] %s", tostring(stamp), tostring(category), tostring(message))
     table.insert(Runtime.DebugLogs, line)
     if #Runtime.DebugLogs > 350 then
@@ -3773,7 +3787,7 @@ function LinoriaStyleUI:CreateWindow(opts)
     closeBtn.Size = UDim2.new(0, 24, 0, 20)
     closeBtn.Position = UDim2.new(1, -30, 0.5, -10)
     closeBtn.BackgroundColor3 = Palette.ControlBg
-    closeBtn.Text = "x"
+    closeBtn.Text = "X"
     closeBtn.TextColor3 = Palette.MutedText
     closeBtn.Font = Enum.Font.Code
     closeBtn.TextSize = 13
@@ -4364,7 +4378,7 @@ function LinoriaStyleUI:CreateWindow(opts)
                 corner(chip, 3)
                 stroke(chip, Palette.Border, 1)
 
-                local popW, popH = 196, 136
+                local popW, popH = 204, 160
                 local pop = Instance.new("Frame")
                 pop.Size = UDim2.new(0, popW, 0, popH)
                 pop.BackgroundColor3 = Palette.TopBar
@@ -4375,9 +4389,43 @@ function LinoriaStyleUI:CreateWindow(opts)
                 corner(pop, 4)
                 stroke(pop, Palette.Accent, 1)
 
+                local popHeader = Instance.new("Frame")
+                popHeader.Size = UDim2.new(1, 0, 0, 22)
+                popHeader.BackgroundColor3 = Palette.ControlBg
+                popHeader.BorderSizePixel = 0
+                popHeader.ZIndex = 56
+                popHeader.Parent = pop
+                corner(popHeader, 4)
+
+                local popTitle = Instance.new("TextLabel")
+                popTitle.Size = UDim2.new(1, -28, 1, 0)
+                popTitle.Position = UDim2.new(0, 8, 0, 0)
+                popTitle.BackgroundTransparency = 1
+                popTitle.Text = label
+                popTitle.TextColor3 = Palette.Text
+                popTitle.Font = Enum.Font.Code
+                popTitle.TextSize = 11
+                popTitle.TextXAlignment = Enum.TextXAlignment.Left
+                popTitle.ZIndex = 57
+                popTitle.Parent = popHeader
+
+                local popCloseX = Instance.new("TextButton")
+                popCloseX.Size = UDim2.new(0, 18, 0, 18)
+                popCloseX.Position = UDim2.new(1, -20, 0.5, -9)
+                popCloseX.BackgroundColor3 = Palette.Danger
+                popCloseX.BorderSizePixel = 0
+                popCloseX.Text = "X"
+                popCloseX.TextColor3 = Color3.new(1, 1, 1)
+                popCloseX.Font = Enum.Font.Code
+                popCloseX.TextSize = 11
+                popCloseX.AutoButtonColor = false
+                popCloseX.ZIndex = 58
+                popCloseX.Parent = popHeader
+                corner(popCloseX, 3)
+
                 local wheel = Instance.new("Frame")
                 wheel.Size = UDim2.new(0, 96, 0, 96)
-                wheel.Position = UDim2.new(0, 10, 0, 10)
+                wheel.Position = UDim2.new(0, 10, 0, 28)
                 wheel.BackgroundColor3 = Color3.new(1, 1, 1)
                 wheel.BorderSizePixel = 0
                 wheel.ZIndex = 56
@@ -4386,6 +4434,7 @@ function LinoriaStyleUI:CreateWindow(opts)
                 stroke(wheel, Palette.Border, 1)
 
                 local wGrad = Instance.new("UIGradient")
+                wGrad.Rotation = 0
                 wGrad.Color = ColorSequence.new({
                     ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 0, 0)),
                     ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 255, 0)),
@@ -4417,7 +4466,7 @@ function LinoriaStyleUI:CreateWindow(opts)
 
                 local valSlider = Instance.new("TextButton")
                 valSlider.Size = UDim2.new(0, 14, 0, 96)
-                valSlider.Position = UDim2.new(0, 114, 0, 10)
+                valSlider.Position = UDim2.new(0, 114, 0, 28)
                 valSlider.BackgroundColor3 = Color3.new(1, 1, 1)
                 valSlider.BorderSizePixel = 0
                 valSlider.Text = ""
@@ -4437,7 +4486,7 @@ function LinoriaStyleUI:CreateWindow(opts)
 
                 local swatchStrip = Instance.new("Frame")
                 swatchStrip.Size = UDim2.new(1, -20, 0, 16)
-                swatchStrip.Position = UDim2.new(0, 10, 0, 112)
+                swatchStrip.Position = UDim2.new(0, 10, 0, 132)
                 swatchStrip.BackgroundTransparency = 1
                 swatchStrip.ZIndex = 56
                 swatchStrip.Parent = pop
@@ -4447,10 +4496,13 @@ function LinoriaStyleUI:CreateWindow(opts)
                 swLayout.Padding = UDim.new(0, 4)
                 swLayout.Parent = swatchStrip
 
+                local pickingWheel, pickingVal = false, false
+
                 local function refreshColor(emit)
                     curCol = Color3.fromHSV(math.clamp(h, 0, 1), math.clamp(s, 0, 1), math.clamp(v, 0, 1))
                     chip.BackgroundColor3 = curCol
-                    wGrad.Rotation = (h * 360) % 360
+                    wGrad.Rotation = 0
+                    vGrad.Rotation = 90
                     local rad = math.clamp(s, 0, 1) * 44
                     local ang = h * math.pi * 2
                     knob.Position = UDim2.fromOffset(48 + math.cos(ang) * rad, 48 + math.sin(ang) * rad)
@@ -4463,7 +4515,7 @@ function LinoriaStyleUI:CreateWindow(opts)
 
                 for _, pc in ipairs(COLOR_PRESETS) do
                     local sb = Instance.new("TextButton")
-                    sb.Size = UDim2.new(0, 18, 1, 0)
+                    sb.Size = UDim2.new(0, 19, 1, 0)
                     sb.BackgroundColor3 = pc
                     sb.BorderSizePixel = 0
                     sb.Text = ""
@@ -4480,6 +4532,8 @@ function LinoriaStyleUI:CreateWindow(opts)
                 local isOpen = false
                 local function closePicker()
                     isOpen = false
+                    pickingWheel = false
+                    pickingVal = false
                     pop.Visible = false
                     if Runtime.CloseActiveDropdown == closePicker then
                         Runtime.CloseActiveDropdown = nil
@@ -4495,12 +4549,15 @@ function LinoriaStyleUI:CreateWindow(opts)
                     local px = math.clamp(ap.X + asz.X - popW, 8, gui.AbsoluteSize.X - popW - 8)
                     local py = math.clamp(ap.Y + asz.Y + 3, 8, gui.AbsoluteSize.Y - popH - 8)
                     pop.Position = UDim2.fromOffset(px, py)
+                    wGrad.Rotation = 0
+                    vGrad.Rotation = 90
                     isOpen = true
                     pop.Visible = true
                     Runtime.CloseActiveDropdown = closePicker
                 end
 
-                local pickingWheel, pickingVal = false, false
+                popCloseX.MouseButton1Click:Connect(closePicker)
+
                 local function setFromWheel(mx, my)
                     local wp = wheel.AbsolutePosition
                     local ws = wheel.AbsoluteSize
@@ -4898,3 +4955,4 @@ if Window then
 end
 
 pushDebugLog("INIT", "aevix initialized.")
+```[cite: 4]
