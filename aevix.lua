@@ -145,8 +145,8 @@ local State = {
     -- Weapon Mods
     NoRecoil = false,
     NoSpread = false,
-    NoJumpSpread = false,
-    NoMoveSpread = false,
+    NoJumpSpread = true,
+    NoMoveSpread = true,
     InstantReload = false,
     NoFlash = false,
     NoSmoke = false,
@@ -222,13 +222,11 @@ local State = {
     HandsChamsMaterial = "ForceField",
     HandsChamsColor = Color3.fromRGB(148, 86, 255),
     HandsChamsTransp = 0.15,
-    HandsChamsHighlight = false,
 
     WeaponChamsEnabled = false,
     WeaponChamsMaterial = "ForceField",
     WeaponChamsColor = Color3.fromRGB(110, 200, 255),
     WeaponChamsTransp = 0.15,
-    WeaponChamsHighlight = false,
 
     ViewmodelMatEnabled = false,
     ViewmodelMaterial = "ForceField",
@@ -440,6 +438,29 @@ local function getRootPart(model)
         or model.PrimaryPart
         or getCharacterPart(model, "UpperTorso")
         or getCharacterPart(model, "Torso")
+end
+
+local function isLocalMovingOrJumping(bulletSelf)
+    if bulletSelf and bulletSelf.isInAir then
+        return true, true
+    end
+    local lc = getLocalCharacterModel()
+    local root = lc and getRootPart(lc)
+    if root then
+        local vel = root.AssemblyLinearVelocity
+        if isFiniteVector3(vel) then
+            local airborne = math.abs(vel.Y) > 1.5
+            local moving = Vector2.new(vel.X, vel.Z).Magnitude > 1.2
+            return moving, airborne
+        end
+    end
+    local hum = lc and lc:FindFirstChildOfClass("Humanoid")
+    if hum then
+        local airborne = hum.FloorMaterial == Enum.Material.Air or hum:GetState() == Enum.HumanoidStateType.Freefall or hum:GetState() == Enum.HumanoidStateType.Jumping
+        local moving = hum.MoveDirection.Magnitude > 0.05
+        return moving, airborne
+    end
+    return false, false
 end
 
 local function isModelAlive(model, participant)
@@ -2265,7 +2286,21 @@ local function stepAimbot(dt)
     end
 end
 
---// Hooks: Spread, Silent Aim, Recoil, Movement, Camera, Smoke, Sound, Radar
+--// Hooks: Spread (Moving & Jumping), Silent Aim, Recoil, Movement, Camera, Smoke, Sound, Radar
+local function shouldZeroSpreadForShot(bulletSelf)
+    if State.NoSpread then
+        return true
+    end
+    local moving, jumping = isLocalMovingOrJumping(bulletSelf)
+    if State.NoJumpSpread and jumping then
+        return true
+    end
+    if State.NoMoveSpread and moving then
+        return true
+    end
+    return false
+end
+
 local function installHooks()
     if type(hookfunction) ~= "function" or type(newcclosure) ~= "function" then
         return false, "hookfunction/newcclosure unavailable"
@@ -2279,9 +2314,7 @@ local function installHooks()
             end
 
             local effectiveSpread = spreadDeg or 0
-            if State.NoSpread then
-                effectiveSpread = 0
-            elseif State.NoJumpSpread and self and self.isInAir then
+            if shouldZeroSpreadForShot(self) then
                 effectiveSpread = 0
             end
 
@@ -2354,7 +2387,7 @@ local function installHooks()
             if not State.HooksActive then
                 return origMoveSpread(self, cfg, ...)
             end
-            if State.NoSpread or State.NoMoveSpread or (State.NoJumpSpread and self and self.isInAir) then
+            if shouldZeroSpreadForShot(self) then
                 return 0
             end
             return origMoveSpread(self, cfg, ...)
@@ -3062,7 +3095,7 @@ local function isHandOrArmPart(part)
     return false
 end
 
-local function applyHandsAndWeaponChams(cam, isOwnGameplay, tpNow)
+local function applyHandsAndWeaponChams(cam, _, tpNow)
     if not cam then
         return
     end
@@ -3587,67 +3620,30 @@ local function updateMenuCursor(isMenuVisible)
     end
 end
 
---// Custom Purple UI Library (aevix) with Dropdowns & Circular HSV Color Wheel
-local AevixUI = {}
+--// Linoria-Style Two-Column Groupbox UI Library (aevix)
+local LinoriaStyleUI = {}
 
-local Theme = {
-    Background = Color3.fromRGB(18, 18, 24),
-    Sidebar = Color3.fromRGB(14, 14, 19),
-    Header = Color3.fromRGB(16, 16, 22),
-    Element = Color3.fromRGB(26, 26, 35),
-    ElementHover = Color3.fromRGB(34, 34, 46),
-    Border = Color3.fromRGB(44, 42, 58),
+local Palette = {
+    WindowBg = Color3.fromRGB(16, 16, 22),
+    TopBar = Color3.fromRGB(12, 12, 17),
+    TabStrip = Color3.fromRGB(20, 20, 28),
+    GroupBg = Color3.fromRGB(22, 22, 30),
+    ControlBg = Color3.fromRGB(30, 30, 40),
+    ControlHover = Color3.fromRGB(38, 38, 50),
+    Border = Color3.fromRGB(48, 45, 66),
     Accent = Color3.fromRGB(148, 86, 255),
-    Danger = Color3.fromRGB(220, 75, 95),
-    Text = Color3.fromRGB(242, 242, 248),
-    SubText = Color3.fromRGB(150, 148, 168),
+    AccentDark = Color3.fromRGB(98, 52, 185),
+    Danger = Color3.fromRGB(215, 70, 92),
+    Text = Color3.fromRGB(240, 240, 248),
+    MutedText = Color3.fromRGB(152, 149, 172),
 }
 
-local FULL_SIZE = UDim2.new(0, 600, 0, 400)
-local FULL_POS = UDim2.new(0.5, -300, 0.5, -200)
-local MIN_SIZE = UDim2.new(0, 220, 0, 36)
+local WIN_SIZE = UDim2.new(0, 680, 0, 460)
+local WIN_POS = UDim2.new(0.5, -340, 0.5, -230)
+local MIN_WIN_SIZE = UDim2.new(0, 260, 0, 34)
 local CHAM_MATERIALS = { "ForceField", "Neon", "Glass", "Metal", "SmoothPlastic" }
 
-local function makeCorner(parent, radius)
-    local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, radius or 6)
-    c.Parent = parent
-    return c
-end
-
-local function makeStroke(parent, color, thickness)
-    local s = Instance.new("UIStroke")
-    s.Color = color or Theme.Border
-    s.Thickness = thickness or 1
-    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-    s.Parent = parent
-    return s
-end
-
-local function getGuiParent()
-    if typeof(gethui) == "function" then
-        local ok, res = pcall(gethui)
-        if ok and typeof(res) == "Instance" then
-            return res
-        end
-    end
-    local coreOk, coreGui = pcall(function()
-        return game:GetService("CoreGui")
-    end)
-    if coreOk and coreGui then
-        local testFrame = Instance.new("Frame")
-        local canParent = pcall(function()
-            testFrame.Parent = coreGui
-        end)
-        testFrame:Destroy()
-        if canParent then
-            return coreGui
-        end
-    end
-    return LocalPlayer:WaitForChild("PlayerGui", 5)
-end
-
-local COLOR_SWATCHES = {
+local COLOR_PRESETS = {
     Color3.fromRGB(255, 255, 255),
     Color3.fromRGB(148, 86, 255),
     Color3.fromRGB(255, 75, 75),
@@ -3658,235 +3654,278 @@ local COLOR_SWATCHES = {
     Color3.fromRGB(255, 130, 55),
 }
 
-function AevixUI:CreateWindow(options)
-    options = options or {}
-    local titleText = options.Title or "aevix"
-    local guiParent = getGuiParent()
-    if not guiParent then
+local function corner(parent, r)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, r or 4)
+    c.Parent = parent
+    return c
+end
+
+local function stroke(parent, col, thick)
+    local s = Instance.new("UIStroke")
+    s.Color = col or Palette.Border
+    s.Thickness = thick or 1
+    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    s.Parent = parent
+    return s
+end
+
+local function resolveGuiParent()
+    if typeof(gethui) == "function" then
+        local ok, res = pcall(gethui)
+        if ok and typeof(res) == "Instance" then
+            return res
+        end
+    end
+    local okCore, coreGui = pcall(function()
+        return game:GetService("CoreGui")
+    end)
+    if okCore and coreGui then
+        local probe = Instance.new("Frame")
+        local canParent = pcall(function()
+            probe.Parent = coreGui
+        end)
+        probe:Destroy()
+        if canParent then
+            return coreGui
+        end
+    end
+    return LocalPlayer:WaitForChild("PlayerGui", 5)
+end
+
+function LinoriaStyleUI:CreateWindow(opts)
+    opts = opts or {}
+    local titleStr = opts.Title or "aevix  //  linoria layout"
+    local parent = resolveGuiParent()
+    if not parent then
         return nil
     end
 
-    local old = guiParent:FindFirstChild("aevix_UI")
+    local old = parent:FindFirstChild("aevix_LinoriaUI")
     if old then
         old:Destroy()
     end
 
-    local screenGui = Instance.new("ScreenGui")
-    screenGui.Name = "aevix_UI"
-    screenGui.ResetOnSpawn = false
-    screenGui.IgnoreGuiInset = true
-    screenGui.DisplayOrder = 100
-    screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-    screenGui.Parent = guiParent
-    Runtime.ScreenGui = screenGui
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "aevix_LinoriaUI"
+    gui.ResetOnSpawn = false
+    gui.IgnoreGuiInset = true
+    gui.DisplayOrder = 100
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    gui.Parent = parent
+    Runtime.ScreenGui = gui
 
-    local main = Instance.new("Frame")
-    main.Name = "Main"
-    main.Size = FULL_SIZE
-    main.Position = FULL_POS
-    main.BackgroundColor3 = Theme.Background
-    main.BorderSizePixel = 0
-    main.ClipsDescendants = true
-    main.Visible = true
-    main.ZIndex = 2
-    main.Parent = screenGui
-    makeCorner(main, 8)
-    makeStroke(main, Theme.Border, 1)
+    local root = Instance.new("Frame")
+    root.Name = "Window"
+    root.Size = WIN_SIZE
+    root.Position = WIN_POS
+    root.BackgroundColor3 = Palette.WindowBg
+    root.BorderSizePixel = 0
+    root.ClipsDescendants = true
+    root.ZIndex = 2
+    root.Parent = gui
+    corner(root, 5)
+    stroke(root, Palette.Accent, 1)
 
-    local header = Instance.new("Frame")
-    header.Name = "Header"
-    header.Size = UDim2.new(1, 0, 0, 42)
-    header.Position = UDim2.new(0, 0, 0, 0)
-    header.BackgroundColor3 = Theme.Header
-    header.BorderSizePixel = 0
-    header.Visible = true
-    header.ZIndex = 3
-    header.Parent = main
+    local topBar = Instance.new("Frame")
+    topBar.Name = "TopBar"
+    topBar.Size = UDim2.new(1, 0, 0, 32)
+    topBar.BackgroundColor3 = Palette.TopBar
+    topBar.BorderSizePixel = 0
+    topBar.ZIndex = 3
+    topBar.Parent = root
 
-    local headerDivider = Instance.new("Frame")
-    headerDivider.Size = UDim2.new(1, 0, 0, 1)
-    headerDivider.Position = UDim2.new(0, 0, 1, -1)
-    headerDivider.BackgroundColor3 = Theme.Border
-    headerDivider.BorderSizePixel = 0
-    headerDivider.ZIndex = 4
-    headerDivider.Parent = header
+    local topLine = Instance.new("Frame")
+    topLine.Size = UDim2.new(1, 0, 0, 1)
+    topLine.Position = UDim2.new(0, 0, 1, -1)
+    topLine.BackgroundColor3 = Palette.Border
+    topLine.BorderSizePixel = 0
+    topLine.ZIndex = 4
+    topLine.Parent = topBar
 
-    local titleLabel = Instance.new("TextLabel")
-    titleLabel.Name = "BrandTitle"
-    titleLabel.Size = UDim2.new(0, 180, 1, 0)
-    titleLabel.Position = UDim2.new(1, -196, 0, 0)
-    titleLabel.BackgroundTransparency = 1
-    titleLabel.Text = titleText
-    titleLabel.TextColor3 = Theme.Accent
-    titleLabel.Font = Enum.Font.GothamBold
-    titleLabel.TextSize = 18
-    titleLabel.TextXAlignment = Enum.TextXAlignment.Right
-    titleLabel.ZIndex = 4
-    titleLabel.Parent = header
+    local titleLbl = Instance.new("TextLabel")
+    titleLbl.Size = UDim2.new(1, -80, 1, 0)
+    titleLbl.Position = UDim2.new(0, 12, 0, 0)
+    titleLbl.BackgroundTransparency = 1
+    titleLbl.Text = titleStr
+    titleLbl.TextColor3 = Palette.Text
+    titleLbl.Font = Enum.Font.Code
+    titleLbl.TextSize = 13
+    titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+    titleLbl.ZIndex = 4
+    titleLbl.Parent = topBar
 
-    local dragging, dragStart, startPos
-    addConnection(header.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+    local minBtn = Instance.new("TextButton")
+    minBtn.Size = UDim2.new(0, 24, 0, 20)
+    minBtn.Position = UDim2.new(1, -58, 0.5, -10)
+    minBtn.BackgroundColor3 = Palette.ControlBg
+    minBtn.Text = "-"
+    minBtn.TextColor3 = Palette.Text
+    minBtn.Font = Enum.Font.Code
+    minBtn.TextSize = 14
+    minBtn.AutoButtonColor = false
+    minBtn.ZIndex = 5
+    minBtn.Parent = topBar
+    corner(minBtn, 3)
+    stroke(minBtn, Palette.Border, 1)
+
+    local closeBtn = Instance.new("TextButton")
+    closeBtn.Size = UDim2.new(0, 24, 0, 20)
+    closeBtn.Position = UDim2.new(1, -30, 0.5, -10)
+    closeBtn.BackgroundColor3 = Palette.ControlBg
+    closeBtn.Text = "x"
+    closeBtn.TextColor3 = Palette.MutedText
+    closeBtn.Font = Enum.Font.Code
+    closeBtn.TextSize = 13
+    closeBtn.AutoButtonColor = false
+    closeBtn.ZIndex = 5
+    closeBtn.Parent = topBar
+    corner(closeBtn, 3)
+    stroke(closeBtn, Palette.Border, 1)
+
+    local tabBar = Instance.new("Frame")
+    tabBar.Name = "TabBar"
+    tabBar.Size = UDim2.new(1, -16, 0, 30)
+    tabBar.Position = UDim2.new(0, 8, 0, 38)
+    tabBar.BackgroundColor3 = Palette.TabStrip
+    tabBar.BorderSizePixel = 0
+    tabBar.ZIndex = 3
+    tabBar.Parent = root
+    corner(tabBar, 4)
+    stroke(tabBar, Palette.Border, 1)
+
+    local tabListLayout = Instance.new("UIListLayout")
+    tabListLayout.FillDirection = Enum.FillDirection.Horizontal
+    tabListLayout.Padding = UDim.new(0, 4)
+    tabListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    tabListLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+    tabListLayout.Parent = tabBar
+
+    local tabPad = Instance.new("UIPadding")
+    tabPad.PaddingLeft = UDim.new(0, 4)
+    tabPad.PaddingRight = UDim.new(0, 4)
+    tabPad.Parent = tabBar
+
+    local bodyHolder = Instance.new("Frame")
+    bodyHolder.Name = "BodyHolder"
+    bodyHolder.Size = UDim2.new(1, -16, 1, -76)
+    bodyHolder.Position = UDim2.new(0, 8, 0, 72)
+    bodyHolder.BackgroundTransparency = 1
+    bodyHolder.ClipsDescendants = true
+    bodyHolder.ZIndex = 3
+    bodyHolder.Parent = root
+
+    local dragging, dragOrigin, winOrigin = false, nil, nil
+    addConnection(topBar.InputBegan:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 then
             if type(Runtime.CloseActiveDropdown) == "function" then
                 pcall(Runtime.CloseActiveDropdown)
             end
             dragging = true
-            dragStart = input.Position
-            startPos = main.Position
+            dragOrigin = inp.Position
+            winOrigin = root.Position
         end
     end))
-    addConnection(UserInputService.InputChanged:Connect(function(input)
-        if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
-            local delta = input.Position - dragStart
-            main.Position = UDim2.new(
-                startPos.X.Scale,
-                startPos.X.Offset + delta.X,
-                startPos.Y.Scale,
-                startPos.Y.Offset + delta.Y
+    addConnection(UserInputService.InputChanged:Connect(function(inp)
+        if dragging and inp.UserInputType == Enum.UserInputType.MouseMovement then
+            local d = inp.Position - dragOrigin
+            root.Position = UDim2.new(
+                winOrigin.X.Scale,
+                winOrigin.X.Offset + d.X,
+                winOrigin.Y.Scale,
+                winOrigin.Y.Offset + d.Y
             )
         end
     end))
-    addConnection(UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+    addConnection(UserInputService.InputEnded:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 then
             dragging = false
         end
     end))
 
-    local sidebar = Instance.new("Frame")
-    sidebar.Name = "Sidebar"
-    sidebar.Size = UDim2.new(0, 145, 1, -42)
-    sidebar.Position = UDim2.new(0, 0, 0, 42)
-    sidebar.BackgroundColor3 = Theme.Sidebar
-    sidebar.BorderSizePixel = 0
-    sidebar.ClipsDescendants = true
-    sidebar.Visible = true
-    sidebar.ZIndex = 3
-    sidebar.Parent = main
-
-    local sideDivider = Instance.new("Frame")
-    sideDivider.Size = UDim2.new(0, 1, 1, 0)
-    sideDivider.Position = UDim2.new(1, -1, 0, 0)
-    sideDivider.BackgroundColor3 = Theme.Border
-    sideDivider.BorderSizePixel = 0
-    sideDivider.ZIndex = 6
-    sideDivider.Parent = sidebar
-
-    local contentArea = Instance.new("Frame")
-    contentArea.Name = "ContentArea"
-    contentArea.Size = UDim2.new(1, -145, 1, -42)
-    contentArea.Position = UDim2.new(0, 145, 0, 42)
-    contentArea.BackgroundTransparency = 1
-    contentArea.ClipsDescendants = true
-    contentArea.Visible = true
-    contentArea.ZIndex = 3
-    contentArea.Parent = main
-
-    local minimizeBtn = Instance.new("TextButton")
-    minimizeBtn.Name = "MinimizeButton"
-    minimizeBtn.Size = UDim2.new(0, 26, 0, 22)
-    minimizeBtn.Position = UDim2.new(1, -32, 1, -28)
-    minimizeBtn.BackgroundColor3 = Theme.Element
-    minimizeBtn.Text = "—"
-    minimizeBtn.TextColor3 = Theme.Text
-    minimizeBtn.Font = Enum.Font.GothamBold
-    minimizeBtn.TextSize = 13
-    minimizeBtn.AutoButtonColor = false
-    minimizeBtn.ZIndex = 15
-    minimizeBtn.Parent = main
-    makeCorner(minimizeBtn, 5)
-    makeStroke(minimizeBtn, Theme.Border, 1)
-
-    local function applyMinimizedState(minimized)
+    local function setMinimized(minim)
         if type(Runtime.CloseActiveDropdown) == "function" then
             pcall(Runtime.CloseActiveDropdown)
         end
-        State.Minimized = minimized
-        if minimized then
-            sidebar.Visible = false
-            contentArea.Visible = false
-            header.Size = UDim2.new(1, 0, 1, 0)
-            headerDivider.Visible = false
-            titleLabel.Size = UDim2.new(1, -50, 1, 0)
-            titleLabel.Position = UDim2.new(0, 12, 0, 0)
-            titleLabel.TextXAlignment = Enum.TextXAlignment.Left
-            minimizeBtn.Text = "+"
-            minimizeBtn.Size = UDim2.new(0, 26, 0, 22)
-            minimizeBtn.Position = UDim2.new(1, -32, 0.5, -11)
-            main.Size = MIN_SIZE
+        State.Minimized = minim
+        if minim then
+            tabBar.Visible = false
+            bodyHolder.Visible = false
+            topBar.Size = UDim2.new(1, 0, 1, 0)
+            topLine.Visible = false
+            minBtn.Text = "+"
+            root.Size = MIN_WIN_SIZE
         else
-            main.Size = FULL_SIZE
-            header.Size = UDim2.new(1, 0, 0, 42)
-            headerDivider.Visible = true
-            titleLabel.Size = UDim2.new(0, 180, 1, 0)
-            titleLabel.Position = UDim2.new(1, -196, 0, 0)
-            titleLabel.TextXAlignment = Enum.TextXAlignment.Right
-            minimizeBtn.Text = "—"
-            minimizeBtn.Size = UDim2.new(0, 26, 0, 22)
-            minimizeBtn.Position = UDim2.new(1, -32, 1, -28)
-            sidebar.Visible = true
-            contentArea.Visible = true
+            root.Size = WIN_SIZE
+            topBar.Size = UDim2.new(1, 0, 0, 32)
+            topLine.Visible = true
+            minBtn.Text = "-"
+            tabBar.Visible = true
+            bodyHolder.Visible = true
         end
     end
 
-    minimizeBtn.MouseButton1Click:Connect(function()
-        applyMinimizedState(not State.Minimized)
+    minBtn.MouseButton1Click:Connect(function()
+        setMinimized(not State.Minimized)
     end)
 
-    addConnection(UserInputService.InputBegan:Connect(function(input, gp)
-        if not gp and input.KeyCode == State.MenuKey then
+    closeBtn.MouseButton1Click:Connect(function()
+        if type(Runtime.CloseActiveDropdown) == "function" then
+            pcall(Runtime.CloseActiveDropdown)
+        end
+        State.MenuOpen = false
+        root.Visible = false
+    end)
+
+    addConnection(UserInputService.InputBegan:Connect(function(inp, gp)
+        if not gp and inp.KeyCode == State.MenuKey then
             if type(Runtime.CloseActiveDropdown) == "function" then
                 pcall(Runtime.CloseActiveDropdown)
             end
             State.MenuOpen = not State.MenuOpen
-            main.Visible = State.MenuOpen
+            root.Visible = State.MenuOpen
         end
     end))
 
-    local WindowObj = {
+    local winObj = {
         Tabs = {},
         ActiveTab = nil,
-        ScreenGui = screenGui,
-        MainFrame = main,
-        SetMinimized = applyMinimizedState,
+        ScreenGui = gui,
+        MainFrame = root,
+        SetMinimized = setMinimized,
         ResetPosition = function()
-            main.Position = FULL_POS
+            root.Position = WIN_POS
             if State.Minimized then
-                applyMinimizedState(false)
+                setMinimized(false)
             else
-                main.Size = FULL_SIZE
+                root.Size = WIN_SIZE
             end
         end,
     }
 
-    function WindowObj:AddTab(tabName)
-        local tabIndex = #WindowObj.Tabs + 1
-
+    function winObj:AddTab(tabName)
         local tabBtn = Instance.new("TextButton")
         tabBtn.Name = tabName .. "_Tab"
-        tabBtn.Size = UDim2.new(1, -16, 0, 32)
-        tabBtn.Position = UDim2.new(0, 8, 0, 8 + (tabIndex - 1) * 36)
-        tabBtn.BackgroundColor3 = Theme.Element
+        tabBtn.Size = UDim2.new(0, 96, 1, -6)
+        tabBtn.BackgroundColor3 = Palette.ControlBg
         tabBtn.BackgroundTransparency = 1
-        tabBtn.Text = "   " .. tabName
-        tabBtn.TextColor3 = Theme.SubText
-        tabBtn.Font = Enum.Font.GothamMedium
-        tabBtn.TextSize = 13
-        tabBtn.TextXAlignment = Enum.TextXAlignment.Left
+        tabBtn.Text = tabName
+        tabBtn.TextColor3 = Palette.MutedText
+        tabBtn.Font = Enum.Font.Code
+        tabBtn.TextSize = 12
         tabBtn.AutoButtonColor = false
-        tabBtn.Visible = true
-        tabBtn.ZIndex = 5
-        tabBtn.Parent = sidebar
-        makeCorner(tabBtn, 6)
+        tabBtn.ZIndex = 4
+        tabBtn.Parent = tabBar
+        corner(tabBtn, 3)
 
-        local indicator = Instance.new("Frame")
-        indicator.Size = UDim2.new(0, 3, 0, 18)
-        indicator.Position = UDim2.new(0, 0, 0.5, -9)
-        indicator.BackgroundColor3 = Theme.Accent
-        indicator.BorderSizePixel = 0
-        indicator.Visible = false
-        indicator.ZIndex = 6
-        indicator.Parent = tabBtn
-        makeCorner(indicator, 2)
+        local underline = Instance.new("Frame")
+        underline.Size = UDim2.new(1, -12, 0, 2)
+        underline.Position = UDim2.new(0, 6, 1, -2)
+        underline.BackgroundColor3 = Palette.Accent
+        underline.BorderSizePixel = 0
+        underline.Visible = false
+        underline.ZIndex = 5
+        underline.Parent = tabBtn
 
         local page = Instance.new("ScrollingFrame")
         page.Name = tabName .. "_Page"
@@ -3894,677 +3933,678 @@ function AevixUI:CreateWindow(options)
         page.BackgroundTransparency = 1
         page.BorderSizePixel = 0
         page.ScrollBarThickness = 3
-        page.ScrollBarImageColor3 = Theme.Accent
+        page.ScrollBarImageColor3 = Palette.Accent
         page.CanvasSize = UDim2.new(0, 0, 0, 0)
         page.AutomaticCanvasSize = Enum.AutomaticSize.Y
         page.Visible = false
         page.ZIndex = 4
-        page.Parent = contentArea
+        page.Parent = bodyHolder
 
-        local pageLayout = Instance.new("UIListLayout")
-        pageLayout.Padding = UDim.new(0, 8)
-        pageLayout.SortOrder = Enum.SortOrder.LayoutOrder
-        pageLayout.Parent = page
+        local leftCol = Instance.new("Frame")
+        leftCol.Name = "LeftColumn"
+        leftCol.Size = UDim2.new(0.5, -5, 0, 0)
+        leftCol.Position = UDim2.new(0, 0, 0, 4)
+        leftCol.AutomaticSize = Enum.AutomaticSize.Y
+        leftCol.BackgroundTransparency = 1
+        leftCol.ZIndex = 4
+        leftCol.Parent = page
+
+        local leftLayout = Instance.new("UIListLayout")
+        leftLayout.Padding = UDim.new(0, 8)
+        leftLayout.SortOrder = Enum.SortOrder.LayoutOrder
+        leftLayout.Parent = leftCol
+
+        local rightCol = Instance.new("Frame")
+        rightCol.Name = "RightColumn"
+        rightCol.Size = UDim2.new(0.5, -5, 0, 0)
+        rightCol.Position = UDim2.new(0.5, 5, 0, 4)
+        rightCol.AutomaticSize = Enum.AutomaticSize.Y
+        rightCol.BackgroundTransparency = 1
+        rightCol.ZIndex = 4
+        rightCol.Parent = page
+
+        local rightLayout = Instance.new("UIListLayout")
+        rightLayout.Padding = UDim.new(0, 8)
+        rightLayout.SortOrder = Enum.SortOrder.LayoutOrder
+        rightLayout.Parent = rightCol
 
         local pagePad = Instance.new("UIPadding")
-        pagePad.PaddingTop = UDim.new(0, 12)
-        pagePad.PaddingBottom = UDim.new(0, 42)
-        pagePad.PaddingLeft = UDim.new(0, 14)
-        pagePad.PaddingRight = UDim.new(0, 14)
+        pagePad.PaddingBottom = UDim.new(0, 18)
         pagePad.Parent = page
 
-        local tabData = {
+        local tabRec = {
             Button = tabBtn,
-            Indicator = indicator,
+            Underline = underline,
             Page = page,
         }
 
-        local function selectTab()
+        local function activate()
             if type(Runtime.CloseActiveDropdown) == "function" then
                 pcall(Runtime.CloseActiveDropdown)
             end
-            for _, t in ipairs(WindowObj.Tabs) do
+            for _, t in ipairs(winObj.Tabs) do
                 t.Page.Visible = false
-                t.Indicator.Visible = false
+                t.Underline.Visible = false
                 t.Button.BackgroundTransparency = 1
-                t.Button.TextColor3 = Theme.SubText
+                t.Button.TextColor3 = Palette.MutedText
             end
             page.Visible = true
-            indicator.Visible = true
+            underline.Visible = true
             tabBtn.BackgroundTransparency = 0
-            tabBtn.TextColor3 = Theme.Text
-            WindowObj.ActiveTab = tabData
+            tabBtn.TextColor3 = Palette.Text
+            winObj.ActiveTab = tabRec
         end
 
-        tabBtn.MouseButton1Click:Connect(selectTab)
-        table.insert(WindowObj.Tabs, tabData)
-        if #WindowObj.Tabs == 1 then
-            selectTab()
+        tabBtn.MouseButton1Click:Connect(activate)
+        table.insert(winObj.Tabs, tabRec)
+        if #winObj.Tabs == 1 then
+            activate()
         end
 
-        local TabAPI = {}
-
-        function TabAPI:AddSection(sectionTitle)
-            local lbl = Instance.new("TextLabel")
-            lbl.Size = UDim2.new(1, 0, 0, 20)
-            lbl.BackgroundTransparency = 1
-            lbl.Text = string.upper(sectionTitle)
-            lbl.TextColor3 = Theme.Accent
-            lbl.Font = Enum.Font.GothamBold
-            lbl.TextSize = 11
-            lbl.TextXAlignment = Enum.TextXAlignment.Left
-            lbl.Parent = page
-        end
-
-        function TabAPI:AddButton(label, callback, isDanger)
-            local btn = Instance.new("TextButton")
-            btn.Size = UDim2.new(1, 0, 0, 34)
-            btn.BackgroundColor3 = isDanger and Theme.Danger or Theme.Element
-            btn.BackgroundTransparency = isDanger and 0.15 or 0
-            btn.BorderSizePixel = 0
-            btn.Text = label
-            btn.TextColor3 = Theme.Text
-            btn.Font = Enum.Font.GothamMedium
-            btn.TextSize = 13
-            btn.AutoButtonColor = false
-            btn.Parent = page
-            makeCorner(btn, 6)
-            if isDanger then
-                makeStroke(btn, Theme.Danger, 1)
-            end
-
-            btn.MouseButton1Click:Connect(function()
-                if callback then
-                    callback()
-                end
-            end)
-        end
-
-        function TabAPI:AddToggle(label, default, callback)
-            local state = default or false
-
-            local row = Instance.new("Frame")
-            row.Size = UDim2.new(1, 0, 0, 34)
-            row.BackgroundColor3 = Theme.Element
-            row.BorderSizePixel = 0
-            row.Parent = page
-            makeCorner(row, 6)
-
-            local lbl = Instance.new("TextLabel")
-            lbl.Size = UDim2.new(1, -60, 1, 0)
-            lbl.Position = UDim2.new(0, 12, 0, 0)
-            lbl.BackgroundTransparency = 1
-            lbl.Text = label
-            lbl.TextColor3 = Theme.Text
-            lbl.Font = Enum.Font.Gotham
-            lbl.TextSize = 13
-            lbl.TextXAlignment = Enum.TextXAlignment.Left
-            lbl.Parent = row
-
-            local switchBg = Instance.new("TextButton")
-            switchBg.Size = UDim2.new(0, 36, 0, 18)
-            switchBg.Position = UDim2.new(1, -48, 0.5, -9)
-            switchBg.BackgroundColor3 = state and Theme.Accent or Theme.Border
-            switchBg.Text = ""
-            switchBg.AutoButtonColor = false
-            switchBg.Parent = row
-            makeCorner(switchBg, 9)
-
-            local knob = Instance.new("Frame")
-            knob.Size = UDim2.new(0, 14, 0, 14)
-            knob.Position = state and UDim2.new(1, -16, 0.5, -7) or UDim2.new(0, 2, 0.5, -7)
-            knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-            knob.BorderSizePixel = 0
-            knob.Parent = switchBg
-            makeCorner(knob, 7)
-
-            switchBg.MouseButton1Click:Connect(function()
-                state = not state
-                TweenService:Create(switchBg, TweenInfo.new(0.15), {
-                    BackgroundColor3 = state and Theme.Accent or Theme.Border,
-                }):Play()
-                TweenService:Create(knob, TweenInfo.new(0.15), {
-                    Position = state and UDim2.new(1, -16, 0.5, -7) or UDim2.new(0, 2, 0.5, -7),
-                }):Play()
-                logToggle(label, state)
-                if callback then
-                    callback(state)
-                end
-            end)
-        end
-
-        function TabAPI:AddColorPicker(label, defaultColor, callback)
-            local curColor = typeof(defaultColor) == "Color3" and defaultColor or Color3.fromRGB(255, 255, 255)
-            local h, s, v = Color3.toHSV(curColor)
-            if h ~= h then h = 0 end
-            if s ~= s then s = 0 end
-            if v ~= v then v = 1 end
-
-            local wheelOpen = false
-
-            local row = Instance.new("Frame")
-            row.Size = UDim2.new(1, 0, 0, 56)
-            row.BackgroundColor3 = Theme.Element
-            row.BorderSizePixel = 0
-            row.Parent = page
-            makeCorner(row, 6)
-
-            local lbl = Instance.new("TextLabel")
-            lbl.Size = UDim2.new(1, -110, 0, 22)
-            lbl.Position = UDim2.new(0, 12, 0, 4)
-            lbl.BackgroundTransparency = 1
-            lbl.Text = label
-            lbl.TextColor3 = Theme.Text
-            lbl.Font = Enum.Font.Gotham
-            lbl.TextSize = 13
-            lbl.TextXAlignment = Enum.TextXAlignment.Left
-            lbl.Parent = row
-
-            local wheelBtn = Instance.new("TextButton")
-            wheelBtn.Size = UDim2.new(0, 54, 0, 18)
-            wheelBtn.Position = UDim2.new(1, -94, 0, 6)
-            wheelBtn.BackgroundColor3 = Theme.Sidebar
-            wheelBtn.Text = "Wheel"
-            wheelBtn.TextColor3 = Theme.Accent
-            wheelBtn.Font = Enum.Font.GothamBold
-            wheelBtn.TextSize = 11
-            wheelBtn.AutoButtonColor = false
-            wheelBtn.Parent = row
-            makeCorner(wheelBtn, 4)
-            makeStroke(wheelBtn, Theme.Border, 1)
-
-            local preview = Instance.new("Frame")
-            preview.Size = UDim2.new(0, 24, 0, 18)
-            preview.Position = UDim2.new(1, -34, 0, 6)
-            preview.BackgroundColor3 = curColor
-            preview.BorderSizePixel = 0
-            preview.Parent = row
-            makeCorner(preview, 4)
-            makeStroke(preview, Theme.Border, 1)
-
-            local swatchContainer = Instance.new("Frame")
-            swatchContainer.Size = UDim2.new(1, -24, 0, 20)
-            swatchContainer.Position = UDim2.new(0, 12, 0, 30)
-            swatchContainer.BackgroundTransparency = 1
-            swatchContainer.Parent = row
-
-            local grid = Instance.new("UIGridLayout")
-            grid.CellSize = UDim2.new(0, 24, 0, 18)
-            grid.CellPadding = UDim2.new(0, 8, 0, 0)
-            grid.FillDirection = Enum.FillDirection.Horizontal
-            grid.HorizontalAlignment = Enum.HorizontalAlignment.Left
-            grid.VerticalAlignment = Enum.VerticalAlignment.Center
-            grid.SortOrder = Enum.SortOrder.LayoutOrder
-            grid.Parent = swatchContainer
-
-            -- Circular HSV Wheel Popup
-            local wheelSize = 126
-            local popupW = 210
-            local popupH = 152
-
-            local popup = Instance.new("Frame")
-            popup.Name = "CircularColorPickerPopup"
-            popup.Size = UDim2.new(0, popupW, 0, popupH)
-            popup.BackgroundColor3 = Theme.Sidebar
-            popup.BorderSizePixel = 0
-            popup.Visible = false
-            popup.ZIndex = 50
-            popup.Parent = screenGui
-            makeCorner(popup, 8)
-            makeStroke(popup, Theme.Accent, 1)
-
-            local disc = Instance.new("Frame")
-            disc.Size = UDim2.new(0, wheelSize, 0, wheelSize)
-            disc.Position = UDim2.new(0, 12, 0.5, -wheelSize * 0.5)
-            disc.BackgroundColor3 = Color3.new(1, 1, 1)
-            disc.BorderSizePixel = 0
-            disc.ZIndex = 51
-            disc.Parent = popup
-            makeCorner(disc, wheelSize * 0.5)
-            makeStroke(disc, Theme.Border, 1)
-
-            local grad = Instance.new("UIGradient")
-            grad.Color = ColorSequence.new({
-                ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 0, 0)),
-                ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 255, 0)),
-                ColorSequenceKeypoint.new(0.33, Color3.fromRGB(0, 255, 0)),
-                ColorSequenceKeypoint.new(0.50, Color3.fromRGB(0, 255, 255)),
-                ColorSequenceKeypoint.new(0.67, Color3.fromRGB(0, 0, 255)),
-                ColorSequenceKeypoint.new(0.83, Color3.fromRGB(255, 0, 255)),
-                ColorSequenceKeypoint.new(1.00, Color3.fromRGB(255, 0, 0)),
-            })
-            grad.Parent = disc
-
-            -- Radial saturation blend overlay (inner bright white/pastel to outer pure hue)
-            local innerSat = Instance.new("Frame")
-            innerSat.Size = UDim2.new(0.62, 0, 0.62, 0)
-            innerSat.Position = UDim2.new(0.19, 0, 0.19, 0)
-            innerSat.BackgroundColor3 = Color3.new(1, 1, 1)
-            innerSat.BackgroundTransparency = 0.25
-            innerSat.BorderSizePixel = 0
-            innerSat.ZIndex = 52
-            innerSat.Parent = disc
-            makeCorner(innerSat, 999)
-
-            local selector = Instance.new("Frame")
-            selector.Size = UDim2.new(0, 10, 0, 10)
-            selector.AnchorPoint = Vector2.new(0.5, 0.5)
-            selector.Position = UDim2.new(0.5, 0, 0.5, 0)
-            selector.BackgroundColor3 = Color3.new(1, 1, 1)
-            selector.BorderSizePixel = 0
-            selector.ZIndex = 54
-            selector.Parent = disc
-            makeCorner(selector, 5)
-            makeStroke(selector, Color3.new(0, 0, 0), 2)
-
-            local hitDisc = Instance.new("TextButton")
-            hitDisc.Size = UDim2.new(1, 0, 1, 0)
-            hitDisc.BackgroundTransparency = 1
-            hitDisc.Text = ""
-            hitDisc.ZIndex = 55
-            hitDisc.Parent = disc
-
-            -- Value / Brightness bar on right
-            local valBar = Instance.new("TextButton")
-            valBar.Size = UDim2.new(0, 16, 0, wheelSize)
-            valBar.Position = UDim2.new(0, 148, 0.5, -wheelSize * 0.5)
-            valBar.BackgroundColor3 = Color3.new(1, 1, 1)
-            valBar.BorderSizePixel = 0
-            valBar.Text = ""
-            valBar.AutoButtonColor = false
-            valBar.ZIndex = 52
-            valBar.Parent = popup
-            makeCorner(valBar, 6)
-            makeStroke(valBar, Theme.Border, 1)
-
-            local valGrad = Instance.new("UIGradient")
-            valGrad.Rotation = 90
-            valGrad.Color = ColorSequence.new({
-                ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
-                ColorSequenceKeypoint.new(1, Color3.new(0, 0, 0)),
-            })
-            valGrad.Parent = valBar
-
-            local valCursor = Instance.new("Frame")
-            valCursor.Size = UDim2.new(1, 4, 0, 4)
-            valCursor.Position = UDim2.new(0, -2, 0, 0)
-            valCursor.BackgroundColor3 = Theme.Accent
-            valCursor.BorderSizePixel = 0
-            valCursor.ZIndex = 54
-            valCursor.Parent = valBar
-            makeCorner(valCursor, 2)
-
-            local swatchSide = Instance.new("Frame")
-            swatchSide.Size = UDim2.new(0, 28, 0, wheelSize)
-            swatchSide.Position = UDim2.new(0, 172, 0.5, -wheelSize * 0.5)
-            swatchSide.BackgroundColor3 = curColor
-            swatchSide.BorderSizePixel = 0
-            swatchSide.ZIndex = 52
-            swatchSide.Parent = popup
-            makeCorner(swatchSide, 6)
-            makeStroke(swatchSide, Theme.Border, 1)
-
-            local function syncVisuals(emit)
-                curColor = Color3.fromHSV(math.clamp(h, 0, 1), math.clamp(s, 0, 1), math.clamp(v, 0, 1))
-                preview.BackgroundColor3 = curColor
-                swatchSide.BackgroundColor3 = curColor
-                grad.Rotation = (h * 360) % 360
-
-                local rNorm = math.clamp(s, 0, 1) * (wheelSize * 0.46)
-                local ang = h * math.pi * 2
-                local cx = wheelSize * 0.5 + math.cos(ang) * rNorm
-                local cy = wheelSize * 0.5 + math.sin(ang) * rNorm
-                selector.Position = UDim2.fromOffset(cx, cy)
-                valCursor.Position = UDim2.new(0, -2, math.clamp(1 - v, 0, 1), -2)
-
-                if emit and callback then
-                    callback(curColor)
-                end
-            end
-
-            syncVisuals(false)
-
-            local function closeWheel()
-                wheelOpen = false
-                popup.Visible = false
-                if Runtime.CloseActiveDropdown == closeWheel then
-                    Runtime.CloseActiveDropdown = nil
-                end
-            end
-
-            local function openWheel()
-                if type(Runtime.CloseActiveDropdown) == "function" and Runtime.CloseActiveDropdown ~= closeWheel then
-                    pcall(Runtime.CloseActiveDropdown)
-                end
-                local absPos = wheelBtn.AbsolutePosition
-                local absSize = wheelBtn.AbsoluteSize
-                local xPos = math.clamp(absPos.X + absSize.X - popupW, 8, screenGui.AbsoluteSize.X - popupW - 8)
-                local yPos = math.clamp(absPos.Y + absSize.Y + 4, 8, screenGui.AbsoluteSize.Y - popupH - 8)
-                popup.Position = UDim2.fromOffset(xPos, yPos)
-                wheelOpen = true
-                popup.Visible = true
-                Runtime.CloseActiveDropdown = closeWheel
-            end
-
-            local pickingDisc = false
-            local pickingVal = false
-
-            local function updateDiscFromScreen(mx, my)
-                local dPos = disc.AbsolutePosition
-                local dSize = disc.AbsoluteSize
-                local r = math.min(dSize.X, dSize.Y) * 0.5
-                local center = Vector2.new(dPos.X + dSize.X * 0.5, dPos.Y + dSize.Y * 0.5)
-                local delta = Vector2.new(mx, my) - center
-                local dist = delta.Magnitude
-                if dist > 0.001 then
-                    local angle = math.atan2(delta.Y, delta.X)
-                    if angle < 0 then
-                        angle = angle + math.pi * 2
-                    end
-                    h = angle / (math.pi * 2)
-                end
-                s = math.clamp(dist / math.max(1, r * 0.92), 0, 1)
-                syncVisuals(true)
-            end
-
-            local function updateValFromScreen(my)
-                local bPos = valBar.AbsolutePosition
-                local bSize = valBar.AbsoluteSize
-                local alpha = math.clamp((my - bPos.Y) / math.max(1, bSize.Y), 0, 1)
-                v = 1 - alpha
-                syncVisuals(true)
-            end
-
-            addConnection(hitDisc.InputBegan:Connect(function(input)
-                if input.UserInputType == Enum.UserInputType.MouseButton1 then
-                    pickingDisc = true
-                    updateDiscFromScreen(input.Position.X, input.Position.Y)
-                end
-            end))
-
-            addConnection(valBar.InputBegan:Connect(function(input)
-                if input.UserInputType == Enum.UserInputType.MouseButton1 then
-                    pickingVal = true
-                    updateValFromScreen(input.Position.Y)
-                end
-            end))
-
-            addConnection(UserInputService.InputChanged:Connect(function(input)
-                if input.UserInputType == Enum.UserInputType.MouseMovement then
-                    if pickingDisc then
-                        updateDiscFromScreen(input.Position.X, input.Position.Y)
-                    elseif pickingVal then
-                        updateValFromScreen(input.Position.Y)
-                    end
-                end
-            end))
-
-            addConnection(UserInputService.InputEnded:Connect(function(input)
-                if input.UserInputType == Enum.UserInputType.MouseButton1 then
-                    pickingDisc = false
-                    pickingVal = false
-                end
-            end))
-
-            wheelBtn.MouseButton1Click:Connect(function()
-                if wheelOpen then
-                    closeWheel()
-                else
-                    openWheel()
-                end
-            end)
-
-            for i, c in ipairs(COLOR_SWATCHES) do
-                local swBtn = Instance.new("TextButton")
-                swBtn.Size = UDim2.new(0, 24, 0, 18)
-                swBtn.LayoutOrder = i
-                swBtn.BackgroundColor3 = c
-                swBtn.BorderSizePixel = 0
-                swBtn.Text = ""
-                swBtn.AutoButtonColor = false
-                swBtn.Parent = swatchContainer
-                makeCorner(swBtn, 4)
-                makeStroke(swBtn, Theme.Border, 1)
-
-                swBtn.MouseButton1Click:Connect(function()
-                    h, s, v = Color3.toHSV(c)
-                    syncVisuals(true)
-                end)
-            end
-        end
-
-        function TabAPI:AddSlider(label, minVal, maxVal, defaultVal, callback)
-            local value = math.clamp(defaultVal or minVal, minVal, maxVal)
-
-            local row = Instance.new("Frame")
-            row.Size = UDim2.new(1, 0, 0, 46)
-            row.BackgroundColor3 = Theme.Element
-            row.BorderSizePixel = 0
-            row.Parent = page
-            makeCorner(row, 6)
-
-            local lbl = Instance.new("TextLabel")
-            lbl.Size = UDim2.new(1, -24, 0, 22)
-            lbl.Position = UDim2.new(0, 12, 0, 4)
-            lbl.BackgroundTransparency = 1
-            lbl.Text = label .. ": " .. tostring(value)
-            lbl.TextColor3 = Theme.Text
-            lbl.Font = Enum.Font.Gotham
-            lbl.TextSize = 13
-            lbl.TextXAlignment = Enum.TextXAlignment.Left
-            lbl.Parent = row
-
-            local track = Instance.new("TextButton")
-            track.Size = UDim2.new(1, -24, 0, 6)
-            track.Position = UDim2.new(0, 12, 0, 31)
-            track.BackgroundColor3 = Theme.Border
-            track.Text = ""
-            track.AutoButtonColor = false
-            track.Parent = row
-            makeCorner(track, 3)
-
-            local fill = Instance.new("Frame")
-            local initAlpha = (value - minVal) / math.max(0.001, maxVal - minVal)
-            fill.Size = UDim2.new(initAlpha, 0, 1, 0)
-            fill.BackgroundColor3 = Theme.Accent
-            fill.BorderSizePixel = 0
-            fill.Parent = track
-            makeCorner(fill, 3)
-
-            local sliding = false
-            local function updateFromX(x)
-                local alpha = math.clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
-                value = math.floor((minVal + (maxVal - minVal) * alpha) * 10 + 0.5) / 10
-                fill.Size = UDim2.new(alpha, 0, 1, 0)
-                lbl.Text = label .. ": " .. tostring(value)
-                if callback then
-                    callback(value)
-                end
-            end
-
-            addConnection(track.InputBegan:Connect(function(input)
-                if input.UserInputType == Enum.UserInputType.MouseButton1 then
-                    sliding = true
-                    updateFromX(input.Position.X)
-                end
-            end))
-            addConnection(UserInputService.InputChanged:Connect(function(input)
-                if sliding and input.UserInputType == Enum.UserInputType.MouseMovement then
-                    updateFromX(input.Position.X)
-                end
-            end))
-            addConnection(UserInputService.InputEnded:Connect(function(input)
-                if input.UserInputType == Enum.UserInputType.MouseButton1 then
-                    sliding = false
-                end
-            end))
-        end
-
-        function TabAPI:AddDropdown(label, optionsList, defaultVal, callback)
-            local selected = defaultVal or optionsList[1]
-            local isOpen = false
-
-            local container = Instance.new("Frame")
-            container.Size = UDim2.new(1, 0, 0, 34)
-            container.BackgroundTransparency = 1
-            container.BorderSizePixel = 0
-            container.ClipsDescendants = false
-            container.ZIndex = 6
-            container.Parent = page
-
-            local btn = Instance.new("TextButton")
-            btn.Size = UDim2.new(1, 0, 0, 34)
-            btn.BackgroundColor3 = Theme.Element
-            btn.BorderSizePixel = 0
-            btn.Text = ""
-            btn.AutoButtonColor = false
-            btn.ZIndex = 7
-            btn.Parent = container
-            makeCorner(btn, 6)
-            makeStroke(btn, Theme.Border, 1)
-
-            local lbl = Instance.new("TextLabel")
-            lbl.Size = UDim2.new(0.50, 0, 1, 0)
-            lbl.Position = UDim2.new(0, 12, 0, 0)
-            lbl.BackgroundTransparency = 1
-            lbl.Text = label
-            lbl.TextColor3 = Theme.Text
-            lbl.Font = Enum.Font.Gotham
-            lbl.TextSize = 13
-            lbl.TextXAlignment = Enum.TextXAlignment.Left
-            lbl.ZIndex = 8
-            lbl.Parent = btn
-
-            local valLbl = Instance.new("TextLabel")
-            valLbl.Size = UDim2.new(0.45, -24, 1, 0)
-            valLbl.Position = UDim2.new(0.50, 0, 0, 0)
-            valLbl.BackgroundTransparency = 1
-            valLbl.Text = tostring(selected)
-            valLbl.TextColor3 = Theme.Accent
-            valLbl.Font = Enum.Font.GothamMedium
-            valLbl.TextSize = 13
-            valLbl.TextXAlignment = Enum.TextXAlignment.Right
-            valLbl.ZIndex = 8
-            valLbl.Parent = btn
-
-            local arrowLbl = Instance.new("TextLabel")
-            arrowLbl.Size = UDim2.new(0, 18, 1, 0)
-            arrowLbl.Position = UDim2.new(1, -22, 0, 0)
-            arrowLbl.BackgroundTransparency = 1
-            arrowLbl.Text = "▾"
-            arrowLbl.TextColor3 = Theme.SubText
-            arrowLbl.Font = Enum.Font.GothamBold
-            arrowLbl.TextSize = 13
-            arrowLbl.ZIndex = 8
-            arrowLbl.Parent = btn
-
-            local menuHeight = #optionsList * 28 + 6
-            local menuBox = Instance.new("Frame")
-            menuBox.Name = "DropdownMenu"
-            menuBox.Size = UDim2.new(1, 0, 0, menuHeight)
-            menuBox.Position = UDim2.new(0, 0, 0, 38)
-            menuBox.BackgroundColor3 = Theme.Sidebar
-            menuBox.BorderSizePixel = 0
-            menuBox.Visible = false
-            menuBox.ZIndex = 40
-            menuBox.Parent = screenGui
-            makeCorner(menuBox, 6)
-            makeStroke(menuBox, Theme.Accent, 1)
-
-            local menuLayout = Instance.new("UIListLayout")
-            menuLayout.Padding = UDim.new(0, 2)
-            menuLayout.SortOrder = Enum.SortOrder.LayoutOrder
-            menuLayout.Parent = menuBox
-
-            local menuPad = Instance.new("UIPadding")
-            menuPad.PaddingTop = UDim.new(0, 3)
-            menuPad.PaddingBottom = UDim.new(0, 3)
-            menuPad.PaddingLeft = UDim.new(0, 4)
-            menuPad.PaddingRight = UDim.new(0, 4)
-            menuPad.Parent = menuBox
-
-            local function closeMenu()
-                isOpen = false
-                menuBox.Visible = false
-                arrowLbl.Text = "▾"
-                if Runtime.CloseActiveDropdown == closeMenu then
-                    Runtime.CloseActiveDropdown = nil
-                end
-            end
-
-            local function openMenu()
-                if type(Runtime.CloseActiveDropdown) == "function" and Runtime.CloseActiveDropdown ~= closeMenu then
-                    pcall(Runtime.CloseActiveDropdown)
-                end
-                local absPos = btn.AbsolutePosition
-                local absSize = btn.AbsoluteSize
-                menuBox.Size = UDim2.new(0, absSize.X, 0, menuHeight)
-                menuBox.Position = UDim2.fromOffset(absPos.X, absPos.Y + absSize.Y + 3)
-                isOpen = true
-                menuBox.Visible = true
-                arrowLbl.Text = "▴"
-                Runtime.CloseActiveDropdown = closeMenu
-            end
-
-            local optionButtons = {}
-            local function refreshHighlights()
-                for optVal, optBtn in pairs(optionButtons) do
-                    local active = (optVal == selected)
-                    optBtn.BackgroundColor3 = active and Theme.Accent or Theme.Element
-                    optBtn.TextColor3 = active and Color3.fromRGB(255, 255, 255) or Theme.Text
-                end
-            end
-
-            for _, opt in ipairs(optionsList) do
-                local optBtn = Instance.new("TextButton")
-                optBtn.Size = UDim2.new(1, 0, 0, 26)
-                optBtn.BackgroundColor3 = (opt == selected) and Theme.Accent or Theme.Element
-                optBtn.BorderSizePixel = 0
-                optBtn.Text = tostring(opt)
-                optBtn.TextColor3 = (opt == selected) and Color3.fromRGB(255, 255, 255) or Theme.Text
-                optBtn.Font = Enum.Font.GothamMedium
-                optBtn.TextSize = 12
-                optBtn.AutoButtonColor = false
-                optBtn.ZIndex = 42
-                optBtn.Parent = menuBox
-                makeCorner(optBtn, 4)
-
-                optionButtons[opt] = optBtn
-
-                optBtn.MouseButton1Click:Connect(function()
-                    selected = opt
-                    valLbl.Text = tostring(opt)
-                    refreshHighlights()
-                    closeMenu()
-                    pushDebugLog("SELECT", string.format("%s -> %s", tostring(label), tostring(opt)))
+        local function makeGroupbox(parentCol, boxTitle)
+            local box = Instance.new("Frame")
+            box.Name = boxTitle .. "_Groupbox"
+            box.Size = UDim2.new(1, 0, 0, 0)
+            box.AutomaticSize = Enum.AutomaticSize.Y
+            box.BackgroundColor3 = Palette.GroupBg
+            box.BorderSizePixel = 0
+            box.ZIndex = 5
+            box.Parent = parentCol
+            corner(box, 4)
+            stroke(box, Palette.Border, 1)
+
+            local header = Instance.new("TextLabel")
+            header.Size = UDim2.new(1, -16, 0, 22)
+            header.Position = UDim2.new(0, 8, 0, 2)
+            header.BackgroundTransparency = 1
+            header.Text = string.upper(boxTitle)
+            header.TextColor3 = Palette.Accent
+            header.Font = Enum.Font.Code
+            header.TextSize = 11
+            header.TextXAlignment = Enum.TextXAlignment.Left
+            header.ZIndex = 6
+            header.Parent = box
+
+            local sep = Instance.new("Frame")
+            sep.Size = UDim2.new(1, -12, 0, 1)
+            sep.Position = UDim2.new(0, 6, 0, 24)
+            sep.BackgroundColor3 = Palette.Border
+            sep.BorderSizePixel = 0
+            sep.ZIndex = 6
+            sep.Parent = box
+
+            local items = Instance.new("Frame")
+            items.Size = UDim2.new(1, -12, 0, 0)
+            items.Position = UDim2.new(0, 6, 0, 29)
+            items.AutomaticSize = Enum.AutomaticSize.Y
+            items.BackgroundTransparency = 1
+            items.ZIndex = 6
+            items.Parent = box
+
+            local itemsLayout = Instance.new("UIListLayout")
+            itemsLayout.Padding = UDim.new(0, 5)
+            itemsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+            itemsLayout.Parent = items
+
+            local itemsPad = Instance.new("UIPadding")
+            itemsPad.PaddingBottom = UDim.new(0, 8)
+            itemsPad.Parent = items
+
+            local gbAPI = {}
+
+            function gbAPI:AddToggle(label, defaultVal, callback)
+                local val = defaultVal or false
+
+                local btn = Instance.new("TextButton")
+                btn.Size = UDim2.new(1, 0, 0, 22)
+                btn.BackgroundTransparency = 1
+                btn.Text = ""
+                btn.AutoButtonColor = false
+                btn.ZIndex = 7
+                btn.Parent = items
+
+                local boxTick = Instance.new("Frame")
+                boxTick.Size = UDim2.new(0, 14, 0, 14)
+                boxTick.Position = UDim2.new(0, 2, 0.5, -7)
+                boxTick.BackgroundColor3 = val and Palette.Accent or Palette.ControlBg
+                boxTick.BorderSizePixel = 0
+                boxTick.ZIndex = 8
+                boxTick.Parent = btn
+                corner(boxTick, 3)
+                stroke(boxTick, val and Palette.Accent or Palette.Border, 1)
+
+                local checkMark = Instance.new("TextLabel")
+                checkMark.Size = UDim2.new(1, 0, 1, 0)
+                checkMark.BackgroundTransparency = 1
+                checkMark.Text = val and "v" or ""
+                checkMark.TextColor3 = Color3.new(1, 1, 1)
+                checkMark.Font = Enum.Font.Code
+                checkMark.TextSize = 11
+                checkMark.ZIndex = 9
+                checkMark.Parent = boxTick
+
+                local lbl = Instance.new("TextLabel")
+                lbl.Size = UDim2.new(1, -24, 1, 0)
+                lbl.Position = UDim2.new(0, 22, 0, 0)
+                lbl.BackgroundTransparency = 1
+                lbl.Text = label
+                lbl.TextColor3 = val and Palette.Text or Palette.MutedText
+                lbl.Font = Enum.Font.Code
+                lbl.TextSize = 12
+                lbl.TextXAlignment = Enum.TextXAlignment.Left
+                lbl.ZIndex = 8
+                lbl.Parent = btn
+
+                btn.MouseButton1Click:Connect(function()
+                    val = not val
+                    boxTick.BackgroundColor3 = val and Palette.Accent or Palette.ControlBg
+                    checkMark.Text = val and "v" or ""
+                    lbl.TextColor3 = val and Palette.Text or Palette.MutedText
+                    logToggle(label, val)
                     if callback then
-                        callback(opt)
+                        callback(val)
                     end
                 end)
             end
 
-            btn.MouseButton1Click:Connect(function()
-                if isOpen then
-                    closeMenu()
-                else
-                    openMenu()
+            function gbAPI:AddSlider(label, minV, maxV, defaultV, callback)
+                local cur = math.clamp(defaultV or minV, minV, maxV)
+
+                local holder = Instance.new("Frame")
+                holder.Size = UDim2.new(1, 0, 0, 32)
+                holder.BackgroundTransparency = 1
+                holder.ZIndex = 7
+                holder.Parent = items
+
+                local topRow = Instance.new("Frame")
+                topRow.Size = UDim2.new(1, 0, 0, 15)
+                topRow.BackgroundTransparency = 1
+                topRow.ZIndex = 8
+                topRow.Parent = holder
+
+                local nameLbl = Instance.new("TextLabel")
+                nameLbl.Size = UDim2.new(0.7, 0, 1, 0)
+                nameLbl.BackgroundTransparency = 1
+                nameLbl.Text = label
+                nameLbl.TextColor3 = Palette.MutedText
+                nameLbl.Font = Enum.Font.Code
+                nameLbl.TextSize = 11
+                nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+                nameLbl.ZIndex = 8
+                nameLbl.Parent = topRow
+
+                local numLbl = Instance.new("TextLabel")
+                numLbl.Size = UDim2.new(0.3, 0, 1, 0)
+                numLbl.Position = UDim2.new(0.7, 0, 0, 0)
+                numLbl.BackgroundTransparency = 1
+                numLbl.Text = tostring(cur)
+                numLbl.TextColor3 = Palette.Text
+                numLbl.Font = Enum.Font.Code
+                numLbl.TextSize = 11
+                numLbl.TextXAlignment = Enum.TextXAlignment.Right
+                numLbl.ZIndex = 8
+                numLbl.Parent = topRow
+
+                local bar = Instance.new("TextButton")
+                bar.Size = UDim2.new(1, 0, 0, 10)
+                bar.Position = UDim2.new(0, 0, 0, 18)
+                bar.BackgroundColor3 = Palette.ControlBg
+                bar.BorderSizePixel = 0
+                bar.Text = ""
+                bar.AutoButtonColor = false
+                bar.ZIndex = 8
+                bar.Parent = holder
+                corner(bar, 3)
+                stroke(bar, Palette.Border, 1)
+
+                local fill = Instance.new("Frame")
+                local initFrac = (cur - minV) / math.max(0.001, maxV - minV)
+                fill.Size = UDim2.new(initFrac, 0, 1, 0)
+                fill.BackgroundColor3 = Palette.Accent
+                fill.BorderSizePixel = 0
+                fill.ZIndex = 9
+                fill.Parent = bar
+                corner(fill, 3)
+
+                local draggingSlider = false
+                local function applyX(px)
+                    local a = math.clamp((px - bar.AbsolutePosition.X) / math.max(1, bar.AbsoluteSize.X), 0, 1)
+                    cur = math.floor((minV + (maxV - minV) * a) * 10 + 0.5) / 10
+                    fill.Size = UDim2.new(a, 0, 1, 0)
+                    numLbl.Text = tostring(cur)
+                    if callback then
+                        callback(cur)
+                    end
                 end
-            end)
+
+                addConnection(bar.InputBegan:Connect(function(inp)
+                    if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+                        draggingSlider = true
+                        applyX(inp.Position.X)
+                    end
+                end))
+                addConnection(UserInputService.InputChanged:Connect(function(inp)
+                    if draggingSlider and inp.UserInputType == Enum.UserInputType.MouseMovement then
+                        applyX(inp.Position.X)
+                    end
+                end))
+                addConnection(UserInputService.InputEnded:Connect(function(inp)
+                    if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+                        draggingSlider = false
+                    end
+                end))
+            end
+
+            function gbAPI:AddDropdown(label, listOpts, defaultOpt, callback)
+                local chosen = defaultOpt or listOpts[1]
+                local open = false
+
+                local holder = Instance.new("Frame")
+                holder.Size = UDim2.new(1, 0, 0, 38)
+                holder.BackgroundTransparency = 1
+                holder.ZIndex = 7
+                holder.Parent = items
+
+                local lbl = Instance.new("TextLabel")
+                lbl.Size = UDim2.new(1, 0, 0, 14)
+                lbl.BackgroundTransparency = 1
+                lbl.Text = label
+                lbl.TextColor3 = Palette.MutedText
+                lbl.Font = Enum.Font.Code
+                lbl.TextSize = 11
+                lbl.TextXAlignment = Enum.TextXAlignment.Left
+                lbl.ZIndex = 8
+                lbl.Parent = holder
+
+                local ddBtn = Instance.new("TextButton")
+                ddBtn.Size = UDim2.new(1, 0, 0, 22)
+                ddBtn.Position = UDim2.new(0, 0, 0, 15)
+                ddBtn.BackgroundColor3 = Palette.ControlBg
+                ddBtn.BorderSizePixel = 0
+                ddBtn.Text = "  " .. tostring(chosen)
+                ddBtn.TextColor3 = Palette.Text
+                ddBtn.Font = Enum.Font.Code
+                ddBtn.TextSize = 11
+                ddBtn.TextXAlignment = Enum.TextXAlignment.Left
+                ddBtn.AutoButtonColor = false
+                ddBtn.ZIndex = 8
+                ddBtn.Parent = holder
+                corner(ddBtn, 3)
+                stroke(ddBtn, Palette.Border, 1)
+
+                local chev = Instance.new("TextLabel")
+                chev.Size = UDim2.new(0, 16, 1, 0)
+                chev.Position = UDim2.new(1, -18, 0, 0)
+                chev.BackgroundTransparency = 1
+                chev.Text = "v"
+                chev.TextColor3 = Palette.Accent
+                chev.Font = Enum.Font.Code
+                chev.TextSize = 11
+                chev.ZIndex = 9
+                chev.Parent = ddBtn
+
+                local popupH = #listOpts * 22 + 6
+                local popup = Instance.new("Frame")
+                popup.Size = UDim2.new(0, 160, 0, popupH)
+                popup.BackgroundColor3 = Palette.TopBar
+                popup.BorderSizePixel = 0
+                popup.Visible = false
+                popup.ZIndex = 50
+                popup.Parent = gui
+                corner(popup, 4)
+                stroke(popup, Palette.Accent, 1)
+
+                local popLayout = Instance.new("UIListLayout")
+                popLayout.Padding = UDim.new(0, 2)
+                popLayout.SortOrder = Enum.SortOrder.LayoutOrder
+                popLayout.Parent = popup
+
+                local popPad = Instance.new("UIPadding")
+                popPad.PaddingTop = UDim.new(0, 3)
+                popPad.PaddingBottom = UDim.new(0, 3)
+                popPad.PaddingLeft = UDim.new(0, 3)
+                popPad.PaddingRight = UDim.new(0, 3)
+                popPad.Parent = popup
+
+                local function closePop()
+                    open = false
+                    popup.Visible = false
+                    chev.Text = "v"
+                    if Runtime.CloseActiveDropdown == closePop then
+                        Runtime.CloseActiveDropdown = nil
+                    end
+                end
+
+                local function openPop()
+                    if type(Runtime.CloseActiveDropdown) == "function" and Runtime.CloseActiveDropdown ~= closePop then
+                        pcall(Runtime.CloseActiveDropdown)
+                    end
+                    local ap = ddBtn.AbsolutePosition
+                    local asz = ddBtn.AbsoluteSize
+                    popup.Size = UDim2.new(0, asz.X, 0, popupH)
+                    popup.Position = UDim2.fromOffset(ap.X, ap.Y + asz.Y + 2)
+                    open = true
+                    popup.Visible = true
+                    chev.Text = "^"
+                    Runtime.CloseActiveDropdown = closePop
+                end
+
+                local btns = {}
+                for _, itemVal in ipairs(listOpts) do
+                    local ob = Instance.new("TextButton")
+                    ob.Size = UDim2.new(1, 0, 0, 20)
+                    ob.BackgroundColor3 = (itemVal == chosen) and Palette.Accent or Palette.ControlBg
+                    ob.BorderSizePixel = 0
+                    ob.Text = tostring(itemVal)
+                    ob.TextColor3 = Color3.new(1, 1, 1)
+                    ob.Font = Enum.Font.Code
+                    ob.TextSize = 11
+                    ob.AutoButtonColor = false
+                    ob.ZIndex = 52
+                    ob.Parent = popup
+                    corner(ob, 3)
+                    btns[itemVal] = ob
+
+                    ob.MouseButton1Click:Connect(function()
+                        chosen = itemVal
+                        ddBtn.Text = "  " .. tostring(chosen)
+                        for k, b in pairs(btns) do
+                            b.BackgroundColor3 = (k == chosen) and Palette.Accent or Palette.ControlBg
+                        end
+                        closePop()
+                        pushDebugLog("SELECT", string.format("%s -> %s", tostring(label), tostring(chosen)))
+                        if callback then
+                            callback(chosen)
+                        end
+                    end)
+                end
+
+                ddBtn.MouseButton1Click:Connect(function()
+                    if open then
+                        closePop()
+                    else
+                        openPop()
+                    end
+                end)
+            end
+
+            function gbAPI:AddColorPicker(label, defaultCol, callback)
+                local curCol = typeof(defaultCol) == "Color3" and defaultCol or Color3.fromRGB(255, 255, 255)
+                local h, s, v = Color3.toHSV(curCol)
+                if h ~= h then h = 0 end
+                if s ~= s then s = 0 end
+                if v ~= v then v = 1 end
+
+                local row = Instance.new("Frame")
+                row.Size = UDim2.new(1, 0, 0, 22)
+                row.BackgroundTransparency = 1
+                row.ZIndex = 7
+                row.Parent = items
+
+                local lbl = Instance.new("TextLabel")
+                lbl.Size = UDim2.new(1, -34, 1, 0)
+                lbl.BackgroundTransparency = 1
+                lbl.Text = label
+                lbl.TextColor3 = Palette.MutedText
+                lbl.Font = Enum.Font.Code
+                lbl.TextSize = 12
+                lbl.TextXAlignment = Enum.TextXAlignment.Left
+                lbl.ZIndex = 8
+                lbl.Parent = row
+
+                local chip = Instance.new("TextButton")
+                chip.Size = UDim2.new(0, 26, 0, 16)
+                chip.Position = UDim2.new(1, -28, 0.5, -8)
+                chip.BackgroundColor3 = curCol
+                chip.BorderSizePixel = 0
+                chip.Text = ""
+                chip.AutoButtonColor = false
+                chip.ZIndex = 8
+                chip.Parent = row
+                corner(chip, 3)
+                stroke(chip, Palette.Border, 1)
+
+                local popW, popH = 196, 136
+                local pop = Instance.new("Frame")
+                pop.Size = UDim2.new(0, popW, 0, popH)
+                pop.BackgroundColor3 = Palette.TopBar
+                pop.BorderSizePixel = 0
+                pop.Visible = false
+                pop.ZIndex = 55
+                pop.Parent = gui
+                corner(pop, 4)
+                stroke(pop, Palette.Accent, 1)
+
+                local wheel = Instance.new("Frame")
+                wheel.Size = UDim2.new(0, 96, 0, 96)
+                wheel.Position = UDim2.new(0, 10, 0, 10)
+                wheel.BackgroundColor3 = Color3.new(1, 1, 1)
+                wheel.BorderSizePixel = 0
+                wheel.ZIndex = 56
+                wheel.Parent = pop
+                corner(wheel, 48)
+                stroke(wheel, Palette.Border, 1)
+
+                local wGrad = Instance.new("UIGradient")
+                wGrad.Color = ColorSequence.new({
+                    ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 0, 0)),
+                    ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 255, 0)),
+                    ColorSequenceKeypoint.new(0.33, Color3.fromRGB(0, 255, 0)),
+                    ColorSequenceKeypoint.new(0.50, Color3.fromRGB(0, 255, 255)),
+                    ColorSequenceKeypoint.new(0.67, Color3.fromRGB(0, 0, 255)),
+                    ColorSequenceKeypoint.new(0.83, Color3.fromRGB(255, 0, 255)),
+                    ColorSequenceKeypoint.new(1.00, Color3.fromRGB(255, 0, 0)),
+                })
+                wGrad.Parent = wheel
+
+                local knob = Instance.new("Frame")
+                knob.Size = UDim2.new(0, 8, 0, 8)
+                knob.AnchorPoint = Vector2.new(0.5, 0.5)
+                knob.Position = UDim2.new(0.5, 0, 0.5, 0)
+                knob.BackgroundColor3 = Color3.new(1, 1, 1)
+                knob.BorderSizePixel = 0
+                knob.ZIndex = 58
+                knob.Parent = wheel
+                corner(knob, 4)
+                stroke(knob, Color3.new(0, 0, 0), 1.5)
+
+                local wheelHit = Instance.new("TextButton")
+                wheelHit.Size = UDim2.new(1, 0, 1, 0)
+                wheelHit.BackgroundTransparency = 1
+                wheelHit.Text = ""
+                wheelHit.ZIndex = 59
+                wheelHit.Parent = wheel
+
+                local valSlider = Instance.new("TextButton")
+                valSlider.Size = UDim2.new(0, 14, 0, 96)
+                valSlider.Position = UDim2.new(0, 114, 0, 10)
+                valSlider.BackgroundColor3 = Color3.new(1, 1, 1)
+                valSlider.BorderSizePixel = 0
+                valSlider.Text = ""
+                valSlider.AutoButtonColor = false
+                valSlider.ZIndex = 56
+                valSlider.Parent = pop
+                corner(valSlider, 3)
+                stroke(valSlider, Palette.Border, 1)
+
+                local vGrad = Instance.new("UIGradient")
+                vGrad.Rotation = 90
+                vGrad.Color = ColorSequence.new({
+                    ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+                    ColorSequenceKeypoint.new(1, Color3.new(0, 0, 0)),
+                })
+                vGrad.Parent = valSlider
+
+                local swatchStrip = Instance.new("Frame")
+                swatchStrip.Size = UDim2.new(1, -20, 0, 16)
+                swatchStrip.Position = UDim2.new(0, 10, 0, 112)
+                swatchStrip.BackgroundTransparency = 1
+                swatchStrip.ZIndex = 56
+                swatchStrip.Parent = pop
+
+                local swLayout = Instance.new("UIListLayout")
+                swLayout.FillDirection = Enum.FillDirection.Horizontal
+                swLayout.Padding = UDim.new(0, 4)
+                swLayout.Parent = swatchStrip
+
+                local function refreshColor(emit)
+                    curCol = Color3.fromHSV(math.clamp(h, 0, 1), math.clamp(s, 0, 1), math.clamp(v, 0, 1))
+                    chip.BackgroundColor3 = curCol
+                    wGrad.Rotation = (h * 360) % 360
+                    local rad = math.clamp(s, 0, 1) * 44
+                    local ang = h * math.pi * 2
+                    knob.Position = UDim2.fromOffset(48 + math.cos(ang) * rad, 48 + math.sin(ang) * rad)
+                    if emit and callback then
+                        callback(curCol)
+                    end
+                end
+
+                refreshColor(false)
+
+                for _, pc in ipairs(COLOR_PRESETS) do
+                    local sb = Instance.new("TextButton")
+                    sb.Size = UDim2.new(0, 18, 1, 0)
+                    sb.BackgroundColor3 = pc
+                    sb.BorderSizePixel = 0
+                    sb.Text = ""
+                    sb.AutoButtonColor = false
+                    sb.ZIndex = 57
+                    sb.Parent = swatchStrip
+                    corner(sb, 2)
+                    sb.MouseButton1Click:Connect(function()
+                        h, s, v = Color3.toHSV(pc)
+                        refreshColor(true)
+                    end)
+                end
+
+                local isOpen = false
+                local function closePicker()
+                    isOpen = false
+                    pop.Visible = false
+                    if Runtime.CloseActiveDropdown == closePicker then
+                        Runtime.CloseActiveDropdown = nil
+                    end
+                end
+
+                local function openPicker()
+                    if type(Runtime.CloseActiveDropdown) == "function" and Runtime.CloseActiveDropdown ~= closePicker then
+                        pcall(Runtime.CloseActiveDropdown)
+                    end
+                    local ap = chip.AbsolutePosition
+                    local asz = chip.AbsoluteSize
+                    local px = math.clamp(ap.X + asz.X - popW, 8, gui.AbsoluteSize.X - popW - 8)
+                    local py = math.clamp(ap.Y + asz.Y + 3, 8, gui.AbsoluteSize.Y - popH - 8)
+                    pop.Position = UDim2.fromOffset(px, py)
+                    isOpen = true
+                    pop.Visible = true
+                    Runtime.CloseActiveDropdown = closePicker
+                end
+
+                local pickingWheel, pickingVal = false, false
+                local function setFromWheel(mx, my)
+                    local wp = wheel.AbsolutePosition
+                    local ws = wheel.AbsoluteSize
+                    local ctr = Vector2.new(wp.X + ws.X * 0.5, wp.Y + ws.Y * 0.5)
+                    local d = Vector2.new(mx, my) - ctr
+                    if d.Magnitude > 0.001 then
+                        local ang = math.atan2(d.Y, d.X)
+                        if ang < 0 then ang = ang + math.pi * 2 end
+                        h = ang / (math.pi * 2)
+                    end
+                    s = math.clamp(d.Magnitude / (ws.X * 0.46), 0, 1)
+                    refreshColor(true)
+                end
+
+                local function setFromVal(my)
+                    local vp = valSlider.AbsolutePosition
+                    local vs = valSlider.AbsoluteSize
+                    v = 1 - math.clamp((my - vp.Y) / math.max(1, vs.Y), 0, 1)
+                    refreshColor(true)
+                end
+
+                addConnection(wheelHit.InputBegan:Connect(function(inp)
+                    if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+                        pickingWheel = true
+                        setFromWheel(inp.Position.X, inp.Position.Y)
+                    end
+                end))
+                addConnection(valSlider.InputBegan:Connect(function(inp)
+                    if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+                        pickingVal = true
+                        setFromVal(inp.Position.Y)
+                    end
+                end))
+                addConnection(UserInputService.InputChanged:Connect(function(inp)
+                    if inp.UserInputType == Enum.UserInputType.MouseMovement then
+                        if pickingWheel then
+                            setFromWheel(inp.Position.X, inp.Position.Y)
+                        elseif pickingVal then
+                            setFromVal(inp.Position.Y)
+                        end
+                    end
+                end))
+                addConnection(UserInputService.InputEnded:Connect(function(inp)
+                    if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+                        pickingWheel = false
+                        pickingVal = false
+                    end
+                end))
+
+                chip.MouseButton1Click:Connect(function()
+                    if isOpen then
+                        closePicker()
+                    else
+                        openPicker()
+                    end
+                end)
+            end
+
+            function gbAPI:AddButton(label, callback, danger)
+                local b = Instance.new("TextButton")
+                b.Size = UDim2.new(1, 0, 0, 24)
+                b.BackgroundColor3 = danger and Palette.Danger or Palette.ControlBg
+                b.BorderSizePixel = 0
+                b.Text = label
+                b.TextColor3 = Color3.new(1, 1, 1)
+                b.Font = Enum.Font.Code
+                b.TextSize = 12
+                b.AutoButtonColor = false
+                b.ZIndex = 7
+                b.Parent = items
+                corner(b, 3)
+                stroke(b, danger and Palette.Danger or Palette.Border, 1)
+
+                b.MouseButton1Click:Connect(function()
+                    if callback then
+                        callback()
+                    end
+                end)
+            end
+
+            return gbAPI, box
         end
 
-        return TabAPI
+        return {
+            Page = page,
+            AddLeftGroupbox = function(_, title)
+                return makeGroupbox(leftCol, title)
+            end,
+            AddRightGroupbox = function(_, title)
+                return makeGroupbox(rightCol, title)
+            end,
+        }
     end
 
-    function WindowObj:Destroy()
+    function winObj:Destroy()
         if type(Runtime.CloseActiveDropdown) == "function" then
             pcall(Runtime.CloseActiveDropdown)
         end
-        if screenGui and screenGui.Parent then
-            screenGui:Destroy()
+        if gui and gui.Parent then
+            gui:Destroy()
         end
     end
 
-    return WindowObj
+    return winObj
 end
 
 local function unloadAevix()
@@ -4660,135 +4700,143 @@ addConnection(RunService.RenderStepped:Connect(function()
     stepOtherFeatures()
 end))
 
-local Window = AevixUI:CreateWindow({
-    Title = "aevix",
+local Window = LinoriaStyleUI:CreateWindow({
+    Title = "aevix  //  linoria overlay",
 })
 Runtime.Window = Window
 
 if Window then
+    -- Combat Tab
     local CombatTab = Window:AddTab("Combat")
-    CombatTab:AddSection("Aimbot")
-    CombatTab:AddToggle("Aimbot Enabled", State.AimbotEnabled, function(v) State.AimbotEnabled = v end)
-    CombatTab:AddDropdown("Aimbot Method", { "Camera CFrame", "Mouse (mousemoverel)" }, State.AimbotMethod, function(v) State.AimbotMethod = v end)
-    CombatTab:AddDropdown("Aimbot Key Mode", { "Hold Right Click", "Hold Left Click", "Always On" }, State.AimbotKeyMode, function(v) State.AimbotKeyMode = v end)
-    CombatTab:AddDropdown("Target Part", { "Head", "UpperTorso", "HumanoidRootPart", "Closest" }, State.AimbotTargetPart, function(v) State.AimbotTargetPart = v end)
-    CombatTab:AddToggle("Team Check", State.AimbotTeamCheck, function(v) State.AimbotTeamCheck = v end)
-    CombatTab:AddToggle("Visible Check", State.AimbotVisibleCheck, function(v) State.AimbotVisibleCheck = v end)
-    CombatTab:AddToggle("Wallbang", State.AimbotWallbang, function(v) State.AimbotWallbang = v end)
-    CombatTab:AddSlider("Aimbot FOV", 20, 400, State.AimbotFOV, function(v) State.AimbotFOV = v end)
-    CombatTab:AddToggle("Show Aimbot FOV", State.AimbotShowFOV, function(v) State.AimbotShowFOV = v end)
-    CombatTab:AddColorPicker("Aimbot FOV Color", State.AimbotFOVColor, function(c) State.AimbotFOVColor = c end)
-    CombatTab:AddSlider("Smoothness", 1, 20, State.AimbotSmoothness, function(v) State.AimbotSmoothness = v end)
+    local AimBox = CombatTab:AddLeftGroupbox("Aim Assist")
+    AimBox:AddToggle("Enable Aimbot", State.AimbotEnabled, function(v) State.AimbotEnabled = v end)
+    AimBox:AddDropdown("Aim Method", { "Camera CFrame", "Mouse (mousemoverel)" }, State.AimbotMethod, function(v) State.AimbotMethod = v end)
+    AimBox:AddDropdown("Activation Mode", { "Hold Right Click", "Hold Left Click", "Always On" }, State.AimbotKeyMode, function(v) State.AimbotKeyMode = v end)
+    AimBox:AddDropdown("Target Bone", { "Head", "UpperTorso", "HumanoidRootPart", "Closest" }, State.AimbotTargetPart, function(v) State.AimbotTargetPart = v end)
+    AimBox:AddToggle("Team Check", State.AimbotTeamCheck, function(v) State.AimbotTeamCheck = v end)
+    AimBox:AddToggle("Visible Check", State.AimbotVisibleCheck, function(v) State.AimbotVisibleCheck = v end)
+    AimBox:AddToggle("Wallbang", State.AimbotWallbang, function(v) State.AimbotWallbang = v end)
+    AimBox:AddSlider("Aimbot FOV", 20, 400, State.AimbotFOV, function(v) State.AimbotFOV = v end)
+    AimBox:AddToggle("Show Aimbot FOV", State.AimbotShowFOV, function(v) State.AimbotShowFOV = v end)
+    AimBox:AddColorPicker("Aimbot FOV Color", State.AimbotFOVColor, function(c) State.AimbotFOVColor = c end)
+    AimBox:AddSlider("Smoothness", 1, 20, State.AimbotSmoothness, function(v) State.AimbotSmoothness = v end)
 
-    CombatTab:AddSection("Silent Aim & Trigger")
-    CombatTab:AddToggle("Silent Aim", State.SilentAimEnabled, function(v) State.SilentAimEnabled = v end)
-    CombatTab:AddSlider("Silent FOV", 20, 400, State.SilentAimFOV, function(v) State.SilentAimFOV = v end)
-    CombatTab:AddToggle("Show Silent FOV", State.SilentAimShowFOV, function(v) State.SilentAimShowFOV = v end)
-    CombatTab:AddColorPicker("Silent FOV Color", State.SilentAimFOVColor, function(c) State.SilentAimFOVColor = c end)
-    CombatTab:AddSlider("Hitchance %", 1, 100, State.SilentAimHitchance, function(v) State.SilentAimHitchance = v end)
-    CombatTab:AddToggle("Triggerbot", State.TriggerbotEnabled, function(v) State.TriggerbotEnabled = v end)
-    CombatTab:AddSlider("Trigger Delay (ms)", 0, 250, State.TriggerbotDelayMs, function(v) State.TriggerbotDelayMs = v end)
+    local SilentBox = CombatTab:AddRightGroupbox("Silent Aim & Trigger")
+    SilentBox:AddToggle("Enable Silent Aim", State.SilentAimEnabled, function(v) State.SilentAimEnabled = v end)
+    SilentBox:AddSlider("Silent FOV", 20, 400, State.SilentAimFOV, function(v) State.SilentAimFOV = v end)
+    SilentBox:AddToggle("Show Silent FOV", State.SilentAimShowFOV, function(v) State.SilentAimShowFOV = v end)
+    SilentBox:AddColorPicker("Silent FOV Color", State.SilentAimFOVColor, function(c) State.SilentAimFOVColor = c end)
+    SilentBox:AddSlider("Hitchance %", 1, 100, State.SilentAimHitchance, function(v) State.SilentAimHitchance = v end)
+    SilentBox:AddToggle("Enable Triggerbot", State.TriggerbotEnabled, function(v) State.TriggerbotEnabled = v end)
+    SilentBox:AddSlider("Trigger Delay (ms)", 0, 250, State.TriggerbotDelayMs, function(v) State.TriggerbotDelayMs = v end)
 
+    -- Visuals Tab
     local VisualsTab = Window:AddTab("Visuals")
-    VisualsTab:AddSection("ESP")
-    VisualsTab:AddToggle("ESP Enabled", State.ESPEnabled, function(v) State.ESPEnabled = v end)
-    VisualsTab:AddToggle("Box ESP", State.ESPBox, function(v) State.ESPBox = v end)
-    VisualsTab:AddDropdown("Box Style", { "Corner", "Full" }, State.ESPBoxStyle, function(v) State.ESPBoxStyle = v end)
-    VisualsTab:AddToggle("Show Name", State.ESPName, function(v) State.ESPName = v end)
-    VisualsTab:AddToggle("Show Health", State.ESPHealth, function(v) State.ESPHealth = v end)
-    VisualsTab:AddToggle("Show Distance", State.ESPDistance, function(v) State.ESPDistance = v end)
-    VisualsTab:AddToggle("Show Weapon", State.ESPWeapon, function(v) State.ESPWeapon = v end)
-    VisualsTab:AddToggle("Skeleton ESP", State.ESPSkeleton, function(v) State.ESPSkeleton = v end)
-    VisualsTab:AddToggle("Tracers", State.ESPTracers, function(v) State.ESPTracers = v end)
-    VisualsTab:AddSlider("Max Distance", 100, 1500, State.ESPMaxDistance, function(v) State.ESPMaxDistance = v end)
+    local EspBox = VisualsTab:AddLeftGroupbox("ESP")
+    EspBox:AddToggle("ESP Enabled", State.ESPEnabled, function(v) State.ESPEnabled = v end)
+    EspBox:AddToggle("Box ESP", State.ESPBox, function(v) State.ESPBox = v end)
+    EspBox:AddDropdown("Box Style", { "Corner", "Full" }, State.ESPBoxStyle, function(v) State.ESPBoxStyle = v end)
+    EspBox:AddToggle("Show Name", State.ESPName, function(v) State.ESPName = v end)
+    EspBox:AddToggle("Show Health", State.ESPHealth, function(v) State.ESPHealth = v end)
+    EspBox:AddToggle("Show Distance", State.ESPDistance, function(v) State.ESPDistance = v end)
+    EspBox:AddToggle("Show Weapon", State.ESPWeapon, function(v) State.ESPWeapon = v end)
+    EspBox:AddToggle("Skeleton ESP", State.ESPSkeleton, function(v) State.ESPSkeleton = v end)
+    EspBox:AddToggle("Tracers", State.ESPTracers, function(v) State.ESPTracers = v end)
+    EspBox:AddSlider("Max Distance", 100, 1500, State.ESPMaxDistance, function(v) State.ESPMaxDistance = v end)
 
-    VisualsTab:AddSection("Hands & Weapon Chams")
-    VisualsTab:AddToggle("Hands Chams", State.HandsChamsEnabled, function(v) State.HandsChamsEnabled = v; Runtime.LastVisualScanAt = 0 end)
-    VisualsTab:AddDropdown("Hands Material", CHAM_MATERIALS, State.HandsChamsMaterial, function(v) State.HandsChamsMaterial = v; Runtime.LastVisualScanAt = 0 end)
-    VisualsTab:AddColorPicker("Hands Chams Color", State.HandsChamsColor, function(c) State.HandsChamsColor = c; Runtime.LastVisualScanAt = 0 end)
-    VisualsTab:AddSlider("Hands Transparency", 0, 0.9, State.HandsChamsTransp, function(v) State.HandsChamsTransp = v; Runtime.LastVisualScanAt = 0 end)
+    local ChamsBox = VisualsTab:AddRightGroupbox("Hands, Weapon & Player Chams")
+    ChamsBox:AddToggle("Hands Chams", State.HandsChamsEnabled, function(v) State.HandsChamsEnabled = v; Runtime.LastVisualScanAt = 0 end)
+    ChamsBox:AddDropdown("Hands Material", CHAM_MATERIALS, State.HandsChamsMaterial, function(v) State.HandsChamsMaterial = v; Runtime.LastVisualScanAt = 0 end)
+    ChamsBox:AddColorPicker("Hands Color", State.HandsChamsColor, function(c) State.HandsChamsColor = c; Runtime.LastVisualScanAt = 0 end)
+    ChamsBox:AddSlider("Hands Transparency", 0, 0.9, State.HandsChamsTransp, function(v) State.HandsChamsTransp = v; Runtime.LastVisualScanAt = 0 end)
 
-    VisualsTab:AddToggle("Weapon Chams", State.WeaponChamsEnabled, function(v) State.WeaponChamsEnabled = v; Runtime.LastVisualScanAt = 0 end)
-    VisualsTab:AddDropdown("Weapon Material", CHAM_MATERIALS, State.WeaponChamsMaterial, function(v) State.WeaponChamsMaterial = v; Runtime.LastVisualScanAt = 0 end)
-    VisualsTab:AddColorPicker("Weapon Chams Color", State.WeaponChamsColor, function(c) State.WeaponChamsColor = c; Runtime.LastVisualScanAt = 0 end)
-    VisualsTab:AddSlider("Weapon Transparency", 0, 0.9, State.WeaponChamsTransp, function(v) State.WeaponChamsTransp = v; Runtime.LastVisualScanAt = 0 end)
+    ChamsBox:AddToggle("Weapon Chams", State.WeaponChamsEnabled, function(v) State.WeaponChamsEnabled = v; Runtime.LastVisualScanAt = 0 end)
+    ChamsBox:AddDropdown("Weapon Material", CHAM_MATERIALS, State.WeaponChamsMaterial, function(v) State.WeaponChamsMaterial = v; Runtime.LastVisualScanAt = 0 end)
+    ChamsBox:AddColorPicker("Weapon Color", State.WeaponChamsColor, function(c) State.WeaponChamsColor = c; Runtime.LastVisualScanAt = 0 end)
+    ChamsBox:AddSlider("Weapon Transparency", 0, 0.9, State.WeaponChamsTransp, function(v) State.WeaponChamsTransp = v; Runtime.LastVisualScanAt = 0 end)
 
-    VisualsTab:AddSection("Player Chams & Camera")
-    VisualsTab:AddToggle("Enemy Chams", State.EnemyChamsEnabled, function(v) State.EnemyChamsEnabled = v; Runtime.LastVisualScanAt = 0 end)
-    VisualsTab:AddToggle("Team Chams", State.TeamChamsEnabled, function(v) State.TeamChamsEnabled = v; Runtime.LastVisualScanAt = 0 end)
-    VisualsTab:AddToggle("Custom FOV", State.FOVEnabled, function(v) State.FOVEnabled = v end)
-    VisualsTab:AddSlider("FOV Value", 60, 120, State.CustomFOV, function(v) State.CustomFOV = v end)
-    VisualsTab:AddToggle("Third Person", State.ThirdPersonEnabled, function(v) State.ThirdPersonEnabled = v end)
+    ChamsBox:AddToggle("Enemy Chams", State.EnemyChamsEnabled, function(v) State.EnemyChamsEnabled = v; Runtime.LastVisualScanAt = 0 end)
+    ChamsBox:AddToggle("Team Chams", State.TeamChamsEnabled, function(v) State.TeamChamsEnabled = v; Runtime.LastVisualScanAt = 0 end)
+    ChamsBox:AddToggle("Custom FOV", State.FOVEnabled, function(v) State.FOVEnabled = v end)
+    ChamsBox:AddSlider("FOV Value", 60, 120, State.CustomFOV, function(v) State.CustomFOV = v end)
+    ChamsBox:AddToggle("Third Person", State.ThirdPersonEnabled, function(v) State.ThirdPersonEnabled = v end)
 
+    -- Movement Tab
     local MovementTab = Window:AddTab("Movement")
-    MovementTab:AddSection("Movement Assists")
-    MovementTab:AddToggle("Bhop", State.BhopEnabled, function(v) State.BhopEnabled = v end)
-    MovementTab:AddToggle("Auto Strafe", State.AutoStrafeEnabled, function(v) State.AutoStrafeEnabled = v end)
-    MovementTab:AddToggle("Fast Stop", State.FastStopEnabled, function(v) State.FastStopEnabled = v end)
-    MovementTab:AddToggle("Edge Jump", State.EdgeJumpEnabled, function(v) State.EdgeJumpEnabled = v end)
-    MovementTab:AddToggle("Auto Sprint", State.AutoSprintEnabled, function(v)
+    local MoveBox = MovementTab:AddLeftGroupbox("Movement Assists")
+    MoveBox:AddToggle("Bhop", State.BhopEnabled, function(v) State.BhopEnabled = v end)
+    MoveBox:AddToggle("Auto Strafe", State.AutoStrafeEnabled, function(v) State.AutoStrafeEnabled = v end)
+    MoveBox:AddToggle("Fast Stop", State.FastStopEnabled, function(v) State.FastStopEnabled = v end)
+    MoveBox:AddToggle("Edge Jump", State.EdgeJumpEnabled, function(v) State.EdgeJumpEnabled = v end)
+    MoveBox:AddToggle("Auto Sprint", State.AutoSprintEnabled, function(v)
         State.AutoSprintEnabled = v
         if not v and CharacterController and CharacterController.sprint then
             task.spawn(pcall, CharacterController.sprint, false)
         end
     end)
 
+    -- Misc Tab
     local MiscTab = Window:AddTab("Misc")
-    MiscTab:AddSection("Weapon & World")
-    MiscTab:AddToggle("Instant Reload", State.InstantReload, function(v) State.InstantReload = v end)
-    MiscTab:AddToggle("No Recoil", State.NoRecoil, function(v) State.NoRecoil = v end)
-    MiscTab:AddToggle("No Spread", State.NoSpread, function(v) State.NoSpread = v end)
-    MiscTab:AddToggle("No Jump Spread", State.NoJumpSpread, function(v) State.NoJumpSpread = v end)
-    MiscTab:AddToggle("No Move Spread", State.NoMoveSpread, function(v) State.NoMoveSpread = v end)
-    MiscTab:AddToggle("No Flash", State.NoFlash, function(v) State.NoFlash = v end)
-    MiscTab:AddToggle("No Smoke", State.NoSmoke, function(v)
+    local GunModsBox = MiscTab:AddLeftGroupbox("Recoil & Spread Control")
+    GunModsBox:AddToggle("No Recoil", State.NoRecoil, function(v) State.NoRecoil = v end)
+    GunModsBox:AddToggle("No Spread (All)", State.NoSpread, function(v) State.NoSpread = v end)
+    GunModsBox:AddToggle("No Spread While Moving", State.NoMoveSpread, function(v) State.NoMoveSpread = v end)
+    GunModsBox:AddToggle("No Spread While Jumping", State.NoJumpSpread, function(v) State.NoJumpSpread = v end)
+    GunModsBox:AddToggle("Instant Reload", State.InstantReload, function(v) State.InstantReload = v end)
+
+    local WorldBox = MiscTab:AddRightGroupbox("World & Utility")
+    WorldBox:AddToggle("No Flash", State.NoFlash, function(v) State.NoFlash = v end)
+    WorldBox:AddToggle("No Smoke", State.NoSmoke, function(v)
         State.NoSmoke = v
         if v then
             clearActiveSmokes()
         end
     end)
-    MiscTab:AddToggle("Fullbright", State.Fullbright, function(v) State.Fullbright = v; applyWorldVisuals() end)
+    WorldBox:AddToggle("Fullbright", State.Fullbright, function(v) State.Fullbright = v; applyWorldVisuals() end)
 
+    -- Debug Tab
     local DebugTab = Window:AddTab("Debug")
-    DebugTab:AddSection("Debug Filters & Actions")
-    DebugTab:AddToggle("Log Feature Toggles", State.DebugLogToggles, function(v) State.DebugLogToggles = v end)
-    DebugTab:AddToggle("Log Player Detection (Aim/Silent)", State.DebugLogAim, function(v) State.DebugLogAim = v end)
-    DebugTab:AddToggle("Log Kills", State.DebugLogKills, function(v) State.DebugLogKills = v end)
-    DebugTab:AddButton("Copy All Logs", function()
+    local LogCtrlBox = DebugTab:AddLeftGroupbox("Filters & Actions")
+    LogCtrlBox:AddToggle("Log Feature Toggles", State.DebugLogToggles, function(v) State.DebugLogToggles = v end)
+    LogCtrlBox:AddToggle("Log Aim / Silent Locks", State.DebugLogAim, function(v) State.DebugLogAim = v end)
+    LogCtrlBox:AddToggle("Log Kills", State.DebugLogKills, function(v) State.DebugLogKills = v end)
+    LogCtrlBox:AddButton("Copy All Logs", function()
         local fullText = table.concat(Runtime.DebugLogs, "\n")
         if type(setclipboard) == "function" then
             pcall(setclipboard, fullText)
             pushDebugLog("DEBUG", "Copied " .. tostring(#Runtime.DebugLogs) .. " log lines to clipboard.")
         else
-            pushDebugLog("DEBUG", "setclipboard unavailable; select text directly in log box below.")
+            pushDebugLog("DEBUG", "setclipboard unavailable; select text in log output.")
         end
     end)
-    DebugTab:AddButton("Clear Logs", function()
+    LogCtrlBox:AddButton("Clear Logs", function()
         table.clear(Runtime.DebugLogs)
         refreshDebugBox()
     end)
 
-    DebugTab:AddSection("Live Log Output")
-    local debugPage = Window.Tabs[#Window.Tabs] and Window.Tabs[#Window.Tabs].Page
-    if debugPage then
-        local logBoxFrame = Instance.new("Frame")
-        logBoxFrame.Size = UDim2.new(1, 0, 0, 175)
-        logBoxFrame.BackgroundColor3 = Theme.Sidebar
-        logBoxFrame.BorderSizePixel = 0
-        logBoxFrame.Parent = debugPage
-        makeCorner(logBoxFrame, 6)
-        makeStroke(logBoxFrame, Theme.Border, 1)
+    local LogOutBox, logBoxFrame = DebugTab:AddRightGroupbox("Live Log Output")
+    if logBoxFrame then
+        local logContainer = Instance.new("Frame")
+        logContainer.Size = UDim2.new(1, -12, 0, 175)
+        logContainer.Position = UDim2.new(0, 6, 0, 29)
+        logContainer.BackgroundColor3 = Palette.TopBar
+        logContainer.BorderSizePixel = 0
+        logContainer.ZIndex = 7
+        logContainer.Parent = logBoxFrame
+        corner(logContainer, 3)
+        stroke(logContainer, Palette.Border, 1)
 
         local logScroll = Instance.new("ScrollingFrame")
-        logScroll.Size = UDim2.new(1, -10, 1, -10)
-        logScroll.Position = UDim2.new(0, 5, 0, 5)
+        logScroll.Size = UDim2.new(1, -8, 1, -8)
+        logScroll.Position = UDim2.new(0, 4, 0, 4)
         logScroll.BackgroundTransparency = 1
         logScroll.BorderSizePixel = 0
         logScroll.ScrollBarThickness = 3
-        logScroll.ScrollBarImageColor3 = Theme.Accent
+        logScroll.ScrollBarImageColor3 = Palette.Accent
         logScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
         logScroll.AutomaticCanvasSize = Enum.AutomaticSize.XY
-        logScroll.Parent = logBoxFrame
+        logScroll.ZIndex = 8
+        logScroll.Parent = logContainer
 
         local logLabel = Instance.new("TextBox")
         logLabel.Size = UDim2.new(1, -6, 0, 0)
@@ -4798,19 +4846,21 @@ if Window then
         logLabel.MultiLine = true
         logLabel.TextEditable = false
         logLabel.Text = table.concat(Runtime.DebugLogs, "\n")
-        logLabel.TextColor3 = Theme.Text
+        logLabel.TextColor3 = Palette.Text
         logLabel.Font = Enum.Font.Code
         logLabel.TextSize = 11
         logLabel.TextXAlignment = Enum.TextXAlignment.Left
         logLabel.TextYAlignment = Enum.TextYAlignment.Top
+        logLabel.ZIndex = 9
         logLabel.Parent = logScroll
         Runtime.DebugLogLabel = logLabel
     end
 
+    -- Settings Tab
     local SettingsTab = Window:AddTab("Settings")
-    SettingsTab:AddSection("Menu & Window")
-    SettingsTab:AddToggle("Menu Cursor", State.MenuCursorEnabled, function(v) State.MenuCursorEnabled = v end)
-    SettingsTab:AddDropdown("Toggle Key", { "RightShift", "Insert", "F8", "Home" }, "RightShift", function(selected)
+    local MenuCfgBox = SettingsTab:AddLeftGroupbox("Menu & Window")
+    MenuCfgBox:AddToggle("Menu Cursor", State.MenuCursorEnabled, function(v) State.MenuCursorEnabled = v end)
+    MenuCfgBox:AddDropdown("Toggle Key", { "RightShift", "Insert", "F8", "Home" }, "RightShift", function(selected)
         local map = {
             RightShift = Enum.KeyCode.RightShift,
             Insert = Enum.KeyCode.Insert,
@@ -4821,15 +4871,15 @@ if Window then
             State.MenuKey = map[selected]
         end
     end)
-    SettingsTab:AddButton("Reset Window Position", function()
+    MenuCfgBox:AddButton("Reset Window Position", function()
         Window.ResetPosition()
     end)
 
-    SettingsTab:AddSection("Cleanup & Script")
-    SettingsTab:AddButton("Clear Active Smokes", function()
+    local CleanupBox = SettingsTab:AddRightGroupbox("Cleanup & Script")
+    CleanupBox:AddButton("Clear Active Smokes", function()
         clearActiveSmokes()
     end)
-    SettingsTab:AddButton("Reset Visual Toggles", function()
+    CleanupBox:AddButton("Reset Visual Toggles", function()
         State.ESPEnabled = false
         State.HandsChamsEnabled = false
         State.WeaponChamsEnabled = false
@@ -4842,7 +4892,7 @@ if Window then
         Runtime.LastVisualScanAt = 0
         restoreAllVisuals()
     end)
-    SettingsTab:AddButton("Unload Script", function()
+    CleanupBox:AddButton("Unload Script", function()
         unloadAevix()
     end, true)
 end
