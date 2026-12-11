@@ -1,7 +1,3 @@
--- =========================================================================
--- [ FULL SCRIPT — CHAMS, COLOR PICKER, KNIFE & GLOVES, COMBAT & VISUALS ]
--- =========================================================================
-
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Lighting = game:GetService("Lighting")
@@ -13,9 +9,74 @@ local SoundService = game:GetService("SoundService")
 local LP = Players.LocalPlayer
 local Camera = Workspace.CurrentCamera
 
--- =========================================================================
--- [ CUSTOM COLOR PICKER (NO HEX INPUT) ]
--- =========================================================================
+local function SafeGroupbox(tab, title, icon, fallbackSide)
+    local gb = nil
+    pcall(function()
+        if tab then
+            if fallbackSide == "Right" and tab.AddRightGroupbox then
+                gb = tab:AddRightGroupbox(title, icon) or tab:AddLeftGroupbox(title, icon)
+            elseif tab.AddLeftGroupbox then
+                gb = tab:AddLeftGroupbox(title, icon) or tab:AddRightGroupbox(title, icon)
+            elseif tab.AddRightGroupbox then
+                gb = tab:AddRightGroupbox(title, icon)
+            end
+        end
+    end)
+    if type(gb) == "table" and type(gb.AddToggle) == "function" then
+        return gb
+    end
+    local dummy = {}
+    function dummy:AddToggle() return { AddColorPicker = function() end } end
+    function dummy:AddDropdown() return {} end
+    function dummy:AddSlider() return {} end
+    function dummy:AddButton() return {} end
+    function dummy:AddLabel() return { AddColorPicker = function() end } end
+    function dummy:AddDivider() end
+    function dummy:AddDependencyBox()
+        local dep = {}
+        for k, v in pairs(dummy) do dep[k] = v end
+        function dep:SetupDependencies() end
+        return dep
+    end
+    return dummy
+end
+
+local function SafeTab(key, title, icon)
+    if type(Tabs) == "table" and Tabs[key] then
+        return Tabs[key]
+    end
+    if type(Tabs) == "table" and type(Window) == "table" and type(Window.AddTab) == "function" then
+        local created = nil
+        pcall(function()
+            created = Window:AddTab(title, icon)
+        end)
+        if created then
+            Tabs[key] = created
+            return created
+        end
+    end
+    return nil
+end
+
+local SkinChangerTab = SafeTab("SkinChanger", "Skin Changer", "palette")
+local WeaponsTab     = SafeTab("Weapons", "Weapons", "wrench")
+local CombatTab      = SafeTab("Combat", "Combat", "swords")
+local VisualsTab     = SafeTab("Visuals", "Visuals", "eye")
+local WorldTab       = SafeTab("World", "World", "globe")
+
+local SkinsBox           = SafeGroupbox(SkinChangerTab, "Weapon Skins", "palette", "Left")
+local GlovesBox          = SafeGroupbox(SkinChangerTab, "Gloves Changer", "hand", "Right")
+local KnifeBox           = SafeGroupbox(SkinChangerTab, "Knife Changer", "sword", "Right")
+local WorldBox           = SafeGroupbox(WorldTab, "World", "sun", "Left")
+local NightModeBox       = SafeGroupbox(WorldTab, "Night Mode", "moon", "Left")
+local WorldBoxAtmosphere = SafeGroupbox(WorldTab, "Atmosphere", "globe", "Left")
+local WeaponModsBox      = SafeGroupbox(WeaponsTab, "Weapon Mods", "wrench", "Left")
+local GernadesBox        = SafeGroupbox(WeaponsTab, "Gernades", "bomb", "Right")
+local MiscWeaponBox      = SafeGroupbox(WeaponsTab, "Weapon", "crosshair", "Right")
+local CombatBlatantBox   = SafeGroupbox(CombatTab, "Blatant", "zap", "Right")
+local RageBlatantBox     = SafeGroupbox(CombatTab, "Rage", "flame", "Right")
+local VisualsESPBox      = SafeGroupbox(VisualsTab, "ESP", "eye", "Left")
+local ChamsGroupbox      = SafeGroupbox(VisualsTab, "Chams", "sparkles", "Right")
 
 local function rgbToColorName(r, g, b)
     local h, s, v = Color3.fromRGB(r, g, b):ToHSV()
@@ -302,7 +363,7 @@ do
     local draggingSlider = false
 
     svBox.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch == input.UserInputType then
             draggingSV = true
             local relX = math.clamp((input.Position.X - svBox.AbsolutePosition.X) / math.max(svBox.AbsoluteSize.X, 1), 0, 1)
             local relY = math.clamp((input.Position.Y - svBox.AbsolutePosition.Y) / math.max(svBox.AbsoluteSize.Y, 1), 0, 1)
@@ -311,7 +372,7 @@ do
     end)
 
     sliderTrack.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch == input.UserInputType then
             draggingSlider = true
             local relX = math.clamp((input.Position.X - sliderTrack.AbsolutePosition.X) / math.max(sliderTrack.AbsoluteSize.X, 1), 0, 1)
             syncFromHSV(curHue, curSat, relX)
@@ -319,7 +380,7 @@ do
     end)
 
     UserInputService.InputChanged:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch then
             if draggingSV then
                 local relX = math.clamp((input.Position.X - svBox.AbsolutePosition.X) / math.max(svBox.AbsoluteSize.X, 1), 0, 1)
                 local relY = math.clamp((input.Position.Y - svBox.AbsolutePosition.Y) / math.max(svBox.AbsoluteSize.Y, 1), 0, 1)
@@ -332,7 +393,7 @@ do
     end)
 
     UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
             draggingSV = false
             draggingSlider = false
         end
@@ -350,10 +411,6 @@ do
         gui.Enabled = true
     end
 end
-
--- =========================================================================
--- [ SKYBOX & WEATHER SYSTEM ]
--- =========================================================================
 
 local skyNames = {"Night", "Mars", "Red Shift", "Galaxy", "Sunset"}
 local skyData = {
@@ -457,10 +514,6 @@ local function UpdateWeather(wType)
     end
 end
 
--- =========================================================================
--- [ LIGHTING SYSTEM ]
--- =========================================================================
-
 local DefaultLighting = {
     Ambient = Lighting.Ambient,
     OutdoorAmbient = Lighting.OutdoorAmbient,
@@ -551,10 +604,6 @@ RunService.RenderStepped:Connect(function()
     if WeatherPart then WeatherPart.CFrame = CamCF * CFrame.new(0, 30, 0) end
 end)
 
--- =========================================================================
--- [ SKIN CHANGER SYSTEM ]
--- =========================================================================
-
 local RS = ReplicatedStorage
 
 local G = {
@@ -624,10 +673,6 @@ pcall(function()
     local module = RS:FindFirstChild("Database") and RS.Database:FindFirstChild("Security") and RS.Database.Security:FindFirstChild("Router")
     if module then Router = SafeRequire(module) end
 end)
-
-local SkinsBox = Tabs.SkinChanger:AddLeftGroupbox("Weapon Skins", "palette")
-local GlovesBox = Tabs.SkinChanger:AddRightGroupbox("Gloves Changer", "hand")
-local KnifeBox = Tabs.SkinChanger:AddRightGroupbox("Knife Changer", "sword")
 
 SkinsBox:AddToggle("EnableSkins", {
     Text = "Enable Weapon Skins",
@@ -1008,13 +1053,6 @@ task.spawn(function()
     end
 end)
 
--- =========================================================================
--- [ WEAPONS TAB ]
--- =========================================================================
-
-local WeaponModsBox = Tabs.Weapons:AddLeftGroupbox("Weapon Mods", "wrench")
-local GernadesBox = Tabs.Weapons:AddRightGroupbox("Gernades", "bomb")
-
 GernadesBox:AddToggle("Antiflashbang", {
     Text = "Enable No Flashbang",
     Default = false,
@@ -1051,13 +1089,6 @@ WeaponModsBox:AddToggle("NoSpread", {
     Disabled = typeof(hookfunction) ~= "function",
     DisabledTooltip = "This feature is not available on your executor.",
 })
-
--- =========================================================================
--- [ COMBAT TAB - BLATANT + RAGE ]
--- =========================================================================
-
-local CombatBlatantBox = Tabs.Combat:AddRightGroupbox("Blatant", "zap")
-local RageBlatantBox = Tabs.Combat:AddRightGroupbox("Rage", "flame")
 
 CombatBlatantBox:AddToggle("SilentAim", {
     Text = "Enable Silent Aim",
@@ -1146,12 +1177,6 @@ RageDependencyBox:AddButton("Refresh List", function()
     priorityTargetName = nil
 end)
 
--- =========================================================================
--- [ VISUALS TAB - ESP SYSTEM ]
--- =========================================================================
-
-local VisualsESPBox = Tabs.Visuals:AddLeftGroupbox("ESP", "eye")
-
 VisualsESPBox:AddToggle("ESPEnabled", { Text = "ESP Enabled", Default = false })
 VisualsESPBox:AddToggle("ESPTeamCheck", { Text = "Team Check", Default = true })
 
@@ -1199,10 +1224,6 @@ VisualsESPBox:AddLabel("Skeleton Color "):AddColorPicker("ESPSkeletonColorB", { 
 
 VisualsESPBox:AddToggle("ESPCircularTarget", { Text = "Circular Target", Default = false })
 VisualsESPBox:AddLabel("Circular Target Color"):AddColorPicker("ESPCircularTargetColor", { Default = Color3.fromRGB(255,200,0), Title = "Circular Target Color" })
-
--- =========================================================================
--- [ VEST DETAILS TEAM CHECK LOGIC ]
--- =========================================================================
 
 local function hasVestDetails(character)
     if not character then return false end
@@ -2142,10 +2163,6 @@ Players.PlayerRemoving:Connect(function(p)
     end
 end)
 
--- =========================================================================
--- [ FOV CIRCLES ]
--- =========================================================================
-
 local SilentFovCircle = Drawing.new("Circle")
 SilentFovCircle.NumSides = 128
 SilentFovCircle.Thickness = 1
@@ -2176,10 +2193,6 @@ task.spawn(function()
         end)
     end
 end)
-
--- =========================================================================
--- [ TARGET SYSTEM ]
--- =========================================================================
 
 local SilentTarget = nil
 local AimbotTarget = nil
@@ -2376,10 +2389,6 @@ local function FindAllTargets()
     CubeSmartTarget = cClose
 end
 
--- =========================================================================
--- [ SHOW TARGET SYSTEM ]
--- =========================================================================
-
 local ShowTargetHitMarkerLines = {}
 for i = 1, 4 do
     local l = Drawing.new("Line")
@@ -2479,10 +2488,6 @@ RunService.RenderStepped:Connect(function()
     end)
 end)
 
--- =========================================================================
--- [ MAIN RENDER LOOP ]
--- =========================================================================
-
 RunService.RenderStepped:Connect(function()
     frameCounter = frameCounter + 1
     local cam = Workspace.CurrentCamera
@@ -2514,10 +2519,6 @@ RunService.RenderStepped:Connect(function()
         end)
     end
 end)
-
--- =========================================================================
--- [ CUBE CHECKER - RAINBOW MODE ]
--- =========================================================================
 
 local BulletImpactV1Part = Instance.new("Part")
 BulletImpactV1Part.Name = "CubeChecker_Physical"
@@ -2582,10 +2583,6 @@ RunService.RenderStepped:Connect(function()
         end
     end)
 end)
-
--- =========================================================================
--- [ GC HOOKS ]
--- =========================================================================
 
 local original = {}
 local firerateobjs = {}
@@ -2688,10 +2685,6 @@ task.spawn(function()
     end
 end)
 
--- =========================================================================
--- [ TRACER SYSTEM ]
--- =========================================================================
-
 local function createTracerBean(startPos, endPos)
     if not Toggles.BulletTracers or not Toggles.BulletTracers.Value then return end
     if not startPos or not endPos then return end
@@ -2766,10 +2759,6 @@ local function createBulletImpact(hitPos)
     end)
 end
 
--- =========================================================================
--- [ RAGEBOT LOOP ]
--- =========================================================================
-
 task.spawn(function()
     while true do
         task.wait(Options.RageDelay and Options.RageDelay.Value or 0.02)
@@ -2778,10 +2767,6 @@ task.spawn(function()
         end
     end
 end)
-
--- =========================================================================
--- [ TRIGGERBOT LOOP ]
--- =========================================================================
 
 task.spawn(function()
     local trigRayParams = RaycastParams.new()
@@ -2839,10 +2824,6 @@ task.spawn(function()
         end)
     end
 end)
-
--- =========================================================================
--- [ CUBE TRIGGERBOT LOOP ]
--- =========================================================================
 
 task.spawn(function()
     local cubeTrigRayParams = RaycastParams.new()
@@ -2902,9 +2883,6 @@ task.spawn(function()
     end
 end)
 
--- =========================================================================
--- [ SHOOT HOOK ]
--- =========================================================================
 local oldshoot
 pcall(function()
     if not SendFunc then return end
@@ -2972,10 +2950,6 @@ pcall(function()
     end)
 end)
 
--- =========================================================================
--- [ FIRERATE LOOP ]
--- =========================================================================
-
 task.spawn(function()
     while task.wait(0.05) do
         pcall(function()
@@ -2999,10 +2973,6 @@ task.spawn(function()
         end)
     end
 end)
-
--- =========================================================================
--- [ WORLD COLOR / NIGHT MODE ]
--- =========================================================================
 
 local WorldSettings = {
     WorldColorEnabled = false,
@@ -3074,8 +3044,6 @@ RunService.RenderStepped:Connect(function()
     end
 end)
 
-local NightModeBox = Tabs.World:AddLeftGroupbox("Night Mode", "moon")
-
 NightModeBox:AddToggle("WorldColorToggle", {
     Text = "World Color",
     Default = false,
@@ -3101,12 +3069,6 @@ NightModeBox:AddToggle("SkyColorToggle", {
     Title = "Second Color",
     Callback = function(c) WorldSettings.SkyColor = c end
 })
-
--- =========================================================================
--- [ ATMOSPHERE ]
--- =========================================================================
-
-local WorldBoxAtmosphere = Tabs.World:AddLeftGroupbox("Atmosphere", "globe")
 
 WorldBoxAtmosphere:AddToggle("Atmosphere", {
     Text = "Enable",
@@ -3152,10 +3114,6 @@ task.spawn(function()
         end)
     end
 end)
-
--- =========================================================================
--- [ GRENADE ZONE ESP ]
--- =========================================================================
 
 if _G.BS_CircleZoneLoaded then
     warn("[ZoneESP] Already running, skipping re-inject.")
@@ -3489,10 +3447,6 @@ else
     end)
 end
 
--- =========================================================================
--- [ GRENADE FLIGHT TRACER ]
--- =========================================================================
-
 local GrenadeFlightTracers = {}
 
 local function StartGrenadeFlightTracer(part)
@@ -3661,15 +3615,10 @@ task.spawn(function()
     end)
 end)
 
--- =========================================================================
--- [ CHAMS V3 — CHARACTERS + WEAPONS + KNIFE + GLOVES/HANDS ]
--- =========================================================================
-
+-- Applies transparent/colored chams to viewmodel weapons, knife, and gloves/hands
 task.spawn(function()
     repeat task.wait() until Tabs and Tabs.Visuals
     repeat task.wait() until Toggles and Options
-
-    local ChamsGroupbox = Tabs.Visuals:AddRightGroupbox("Chams")
 
     ChamsGroupbox:AddToggle("ChamsEnabled", { Text = "Enabled", Default = false })
     ChamsGroupbox:AddToggle("ChamsTeamCheck", { Text = "TeamCheck", Default = true })
@@ -4047,13 +3996,7 @@ task.spawn(function()
     end)
 end)
 
--- =========================================================================
--- [ WEAPON — INSTANT RELOAD ]
--- =========================================================================
-
 task.spawn(function()
-    local MiscWeaponBox = Tabs.Weapons:AddRightGroupbox("Weapon", "crosshair")
-
     MiscWeaponBox:AddToggle("InstantReload", {
         Text = "Instant Reload",
         Default = false,
@@ -4161,39 +4104,37 @@ task.spawn(function()
     end)
 end)
 
--- =========================================================================
--- [ SETTINGS FINALIZATION ]
--- =========================================================================
+if SettingsGroup and SettingsGroup.AddButton then
+    SettingsGroup:AddButton("Unload Menu", function()
+        Library:Unload()
+    end)
+end
 
-SettingsGroup:AddButton("Unload Menu", function()
-    Library:Unload()
+pcall(function()
+    ThemeManager:SetLibrary(Library)
+    SaveManager:SetLibrary(Library)
+
+    SaveManager:IgnoreThemeSettings()
+    SaveManager:SetIgnoreIndexes({ "MenuKeybind" })
+
+    ThemeManager:SetFolder("pastehub")
+    SaveManager:SetFolder("pastehub/bloxstrike")
+    SaveManager:SetSubFolder("pastehub")
+
+    if Tabs and Tabs.Settings then
+        SaveManager:BuildConfigSection(Tabs.Settings)
+        ThemeManager:ApplyToTab(Tabs.Settings)
+    end
+
+    SaveManager:LoadAutoloadConfig()
 end)
-
-ThemeManager:SetLibrary(Library)
-SaveManager:SetLibrary(Library)
-
-SaveManager:IgnoreThemeSettings()
-SaveManager:SetIgnoreIndexes({ "MenuKeybind" })
-
-ThemeManager:SetFolder("pastehub")
-SaveManager:SetFolder("pastehub/bloxstrike")
-SaveManager:SetSubFolder("pastehub")
-
-SaveManager:BuildConfigSection(Tabs.Settings)
-ThemeManager:ApplyToTab(Tabs.Settings)
-
-SaveManager:LoadAutoloadConfig()
-
--- =========================================================================
--- [ LOAD NOTIFICATION - TOP RIGHT ]
--- =========================================================================
 
 task.spawn(function()
     local CoreGui = game:GetService("CoreGui")
     local TweenService = game:GetService("TweenService")
 
     local notifGui = Instance.new("ScreenGui")
-    notifGui.Name = "PasteHub_Notification"
+    notifGui.Name = "Memesense_Notification"
     notifGui.ResetOnSpawn = false
     notifGui.DisplayOrder = 9999
     notifGui.IgnoreGuiInset = true
@@ -4230,7 +4171,7 @@ task.spawn(function()
     title.Size = UDim2.new(1, -20, 0, 22)
     title.Position = UDim2.new(0, 15, 0, 8)
     title.BackgroundTransparency = 1
-    title.Text = "EZZZ CRACKED MEMESENCE"
+    title.Text = "MEMESENSE LOADED"
     title.TextColor3 = Color3.fromRGB(255, 50, 50)
     title.Font = Enum.Font.GothamBold
     title.TextSize = 14
@@ -4241,7 +4182,7 @@ task.spawn(function()
     subtitle.Size = UDim2.new(1, -20, 0, 20)
     subtitle.Position = UDim2.new(0, 15, 0, 32)
     subtitle.BackgroundTransparency = 1
-    subtitle.Text = "BY: @crackedscript_onroblox (telegram)"
+    subtitle.Text = "Visuals, SkinChanger & Combat Ready"
     subtitle.TextColor3 = Color3.fromRGB(220, 220, 220)
     subtitle.Font = Enum.Font.Gotham
     subtitle.TextSize = 12
@@ -4268,7 +4209,3 @@ task.spawn(function()
         notifGui:Destroy()
     end)
 end)
-
--- =========================================================================
--- [ END OF PASTEHUB | FULL BUILD ]
--- =========================================================================
