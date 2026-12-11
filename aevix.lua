@@ -1,23 +1,31 @@
+
+
+
+A(z) LUA ikonja
+aevix_fixed
 local function safeTypeof(v)
     if type(typeof) == "function" then
-        return typeof(v)
+        local ok, t = pcall(typeof, v)
+        if ok and type(t) == "string" then
+            return t
+        end
     end
     return type(v)
 end
 
-local okEnv, env = pcall(function()
-    if safeTypeof(getgenv) == "function" then
+local okPrev, envPrev = pcall(function()
+    if type(getgenv) == "function" then
         return getgenv()
     end
     return nil
 end)
-
-if okEnv and type(env) == "table" then
-    local prevUnload = env.__aevixUnload
+if okPrev and type(envPrev) == "table" then
+    local prevUnload = envPrev.__aevixUnload
     if type(prevUnload) == "function" then
         pcall(prevUnload)
     end
 end
+
 --// Services
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -404,7 +412,7 @@ local function isFiniteNumber(n)
 end
 
 local function isFiniteVector3(v)
-    return typeof(v) == "Vector3"
+    return safeTypeof(v) == "Vector3"
         and isFiniteNumber(v.X)
         and isFiniteNumber(v.Y)
         and isFiniteNumber(v.Z)
@@ -1058,7 +1066,7 @@ local function isEntityConfirmedDead(key, entryInfo)
         end
     end
 
-    if m and typeof(m) == "Instance" then
+    if m and safeTypeof(m) == "Instance" then
         if m:GetAttribute("Dead") == true then
             return true
         end
@@ -1391,7 +1399,7 @@ local function findBestTarget(opts)
 end
 
 --// ESP Drawing System
-local HAS_DRAWING = typeof(Drawing) == "table" and type(Drawing.new) == "function"
+local HAS_DRAWING = safeTypeof(Drawing) == "table" and type(Drawing.new) == "function"
 local SKELETON_LINKS = {
     { "Head", "UpperTorso" },
     { "UpperTorso", "LowerTorso" },
@@ -2219,7 +2227,7 @@ local function updateESP(cam)
 
     for key, pool in pairs(Runtime.ESPPools) do
         if not activeKeys[key] then
-            if typeof(key) ~= "Instance" or not key.Parent then
+            if safeTypeof(key) ~= "Instance" or not key.Parent then
                 destroyESPPool(pool)
                 Runtime.ESPPools[key] = nil
             else
@@ -2246,7 +2254,7 @@ local function isAimbotActive()
         return UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
     elseif State.AimbotKeyMode == "Hold Left Click" then
         return UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
-    elseif State.AimbotKeyMode == "Custom Key" and typeof(State.AimbotKey) == "EnumItem" then
+    elseif State.AimbotKeyMode == "Custom Key" and safeTypeof(State.AimbotKey) == "EnumItem" then
         return UserInputService:IsKeyDown(State.AimbotKey)
     end
     return false
@@ -2792,7 +2800,7 @@ local function isTriggerbotActive()
     end
     if State.TriggerbotKeyMode == "Always On" then
         return true
-    elseif State.TriggerbotKeyMode == "Hold Key" and typeof(State.TriggerbotKey) == "EnumItem" then
+    elseif State.TriggerbotKeyMode == "Hold Key" and safeTypeof(State.TriggerbotKey) == "EnumItem" then
         return UserInputService:IsKeyDown(State.TriggerbotKey)
     elseif State.TriggerbotKeyMode == "Toggle Key" then
         return Runtime.TriggerToggled == true
@@ -3698,9 +3706,9 @@ local function stroke(parent, col, thick)
 end
 
 local function resolveGuiParent()
-    if typeof(gethui) == "function" then
+    if safeTypeof(gethui) == "function" then
         local ok, res = pcall(gethui)
-        if ok and typeof(res) == "Instance" then
+        if ok and safeTypeof(res) == "Instance" then
             return res
         end
     end
@@ -4356,7 +4364,7 @@ function LinoriaStyleUI:CreateWindow(opts)
             end
 
             function gbAPI:AddColorPicker(label, defaultCol, callback)
-                local curCol = typeof(defaultCol) == "Color3" and defaultCol or Color3.fromRGB(255, 255, 255)
+                local curCol = safeTypeof(defaultCol) == "Color3" and defaultCol or Color3.fromRGB(255, 255, 255)
                 local h, s, v = Color3.toHSV(curCol)
                 if h ~= h then h = 0 end
                 if s ~= s then s = 0 end
@@ -4733,12 +4741,12 @@ local function unloadAevix()
         end)
         Runtime.Window = nil
     end
-    if typeof(getgenv) == "function" and getgenv().__aevixUnload == unloadAevix then
+    if safeTypeof(getgenv) == "function" and getgenv().__aevixUnload == unloadAevix then
         getgenv().__aevixUnload = nil
     end
 end
 
-if typeof(getgenv) == "function" then
+if safeTypeof(getgenv) == "function" then
     getgenv().__aevixUnload = unloadAevix
 end
 
@@ -4968,4 +4976,3 @@ if Window then
 end
 
 pushDebugLog("INIT", "aevix initialized.")
-```[cite: 4]
