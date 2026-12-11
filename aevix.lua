@@ -9,6 +9,9 @@ local SoundService = game:GetService("SoundService")
 local LP = Players.LocalPlayer
 local Camera = Workspace.CurrentCamera
 
+local Toggles = Toggles or {}
+local Options = Options or {}
+
 local function SafeGroupbox(tab, title, icon, fallbackSide)
     local gb = nil
     pcall(function()
@@ -363,7 +366,7 @@ do
     local draggingSlider = false
 
     svBox.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch == input.UserInputType then
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             draggingSV = true
             local relX = math.clamp((input.Position.X - svBox.AbsolutePosition.X) / math.max(svBox.AbsoluteSize.X, 1), 0, 1)
             local relY = math.clamp((input.Position.Y - svBox.AbsolutePosition.Y) / math.max(svBox.AbsoluteSize.Y, 1), 0, 1)
@@ -372,7 +375,7 @@ do
     end)
 
     sliderTrack.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch == input.UserInputType then
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             draggingSlider = true
             local relX = math.clamp((input.Position.X - sliderTrack.AbsolutePosition.X) / math.max(sliderTrack.AbsoluteSize.X, 1), 0, 1)
             syncFromHSV(curHue, curSat, relX)
@@ -380,7 +383,7 @@ do
     end)
 
     UserInputService.InputChanged:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch then
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
             if draggingSV then
                 local relX = math.clamp((input.Position.X - svBox.AbsolutePosition.X) / math.max(svBox.AbsoluteSize.X, 1), 0, 1)
                 local relY = math.clamp((input.Position.Y - svBox.AbsolutePosition.Y) / math.max(svBox.AbsoluteSize.Y, 1), 0, 1)
@@ -393,7 +396,7 @@ do
     end)
 
     UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             draggingSV = false
             draggingSlider = false
         end
@@ -559,7 +562,7 @@ WorldBox:AddDropdown("SkyboxPreset", {
     Text = "Skybox Preset",
     Values = skyNames,
     Default = "Night",
-    Callback = function(v) if Toggles.EnableSkybox.Value then UpdateSkybox(v) end end
+    Callback = function(v) if Toggles.EnableSkybox and Toggles.EnableSkybox.Value then UpdateSkybox(v) end end
 })
 
 WorldBox:AddDropdown("WeatherType", {
@@ -1152,8 +1155,8 @@ local function refreshPriorityList()
     local names = {"[ AUTO ]"}
     for _, p in ipairs(Players:GetPlayers()) do
         if p ~= LP then
-            local pt = get_player_team(p)
-            local lt = get_player_team(LP)
+            local pt = get_player_team and get_player_team(p) or p.Team
+            local lt = get_player_team and get_player_team(LP) or LP.Team
             if pt == nil or lt == nil or pt ~= lt then
                 table.insert(names, p.Name)
             end
@@ -1172,8 +1175,12 @@ RageDependencyBox:AddDropdown("RagePriorityTarget", {
 })
 
 RageDependencyBox:AddButton("Refresh List", function()
-    Options.RagePriorityTarget:SetValues(refreshPriorityList())
-    Options.RagePriorityTarget:SetValue("[ AUTO ]")
+    if Options.RagePriorityTarget and Options.RagePriorityTarget.SetValues then
+        Options.RagePriorityTarget:SetValues(refreshPriorityList())
+    end
+    if Options.RagePriorityTarget and Options.RagePriorityTarget.SetValue then
+        Options.RagePriorityTarget:SetValue("[ AUTO ]")
+    end
     priorityTargetName = nil
 end)
 
@@ -2024,36 +2031,37 @@ end)
 for k,v in next,espfunctions do esplib[k]=v end
 
 local function updateESPSettings()
-    local bt=Options.ESPBoxType.Value
+    local bt = Options.ESPBoxType and Options.ESPBoxType.Value or "2D Box"
+    local espOn = Toggles.ESPEnabled and Toggles.ESPEnabled.Value or false
     if bt=="Disabled" then esplib.box.enabled=false
-    else esplib.box.enabled=Toggles.ESPEnabled.Value; esplib.box.type=bt:gsub(" Box","") end
-    esplib.box.colorA = Options.ESPBoxColorA.Value
-    esplib.box.colorB = Options.ESPBoxColorB.Value
-    esplib.box.fillGradient = Toggles.ESPBoxFillGradient.Value
-    esplib.box.fillColorA = Options.ESPFillColorA.Value
-    esplib.box.fillColorB = Options.ESPFillColorB.Value
-    esplib.box.fillRotation = Toggles.ESPBoxFillRotation.Value
-    esplib.box.rotationSpeed = Options.ESPBoxRotationSpeed.Value
-    esplib.name.enabled = Toggles.ESPEnabled.Value and Toggles.ESPName.Value
-    esplib.name.fill = Options.ESPNameColor.Value
-    esplib.healthbar.enabled = Toggles.ESPEnabled.Value and Toggles.ESPHealth.Value
-    esplib.healthbar.topColor = Options.ESPHealthTopColor.Value
-    esplib.healthbar.bottomColor = Options.ESPHealthBottomColor.Value
-    esplib.healthtext.enabled = Toggles.ESPEnabled.Value and Toggles.ESPHealthText.Value
-    esplib.healthtext.color = Options.ESPHealthTextColor.Value
-    esplib.distance.enabled = Toggles.ESPEnabled.Value and Toggles.ESPDistance.Value
-    esplib.distance.color = Options.ESPDistanceColor.Value
-    esplib.tracer.enabled = Toggles.ESPEnabled.Value and Toggles.ESPTracer.Value
-    esplib.tracer.fillA = Options.ESPTracerColor.Value
-    esplib.tracer.fillB = Options.ESPTracerColorB.Value
-    esplib.tracer.from = Options.ESPTracerOrigin.Value:lower()
-    esplib.skeleton.enabled = Toggles.ESPEnabled.Value and Toggles.ESPSkeleton.Value
-    esplib.skeleton.colorA = Options.ESPSkeletonColorA.Value
-    esplib.skeleton.colorB = Options.ESPSkeletonColorB.Value
-    esplib.weapon.enabled = Toggles.ESPEnabled.Value and Toggles.ESPWeapon.Value
+    else esplib.box.enabled=espOn; esplib.box.type=bt:gsub(" Box","") end
+    if Options.ESPBoxColorA then esplib.box.colorA = Options.ESPBoxColorA.Value end
+    if Options.ESPBoxColorB then esplib.box.colorB = Options.ESPBoxColorB.Value end
+    esplib.box.fillGradient = Toggles.ESPBoxFillGradient and Toggles.ESPBoxFillGradient.Value or false
+    if Options.ESPFillColorA then esplib.box.fillColorA = Options.ESPFillColorA.Value end
+    if Options.ESPFillColorB then esplib.box.fillColorB = Options.ESPFillColorB.Value end
+    esplib.box.fillRotation = Toggles.ESPBoxFillRotation and Toggles.ESPBoxFillRotation.Value or false
+    if Options.ESPBoxRotationSpeed then esplib.box.rotationSpeed = Options.ESPBoxRotationSpeed.Value end
+    esplib.name.enabled = espOn and (Toggles.ESPName and Toggles.ESPName.Value or false)
+    if Options.ESPNameColor then esplib.name.fill = Options.ESPNameColor.Value end
+    esplib.healthbar.enabled = espOn and (Toggles.ESPHealth and Toggles.ESPHealth.Value or false)
+    if Options.ESPHealthTopColor then esplib.healthbar.topColor = Options.ESPHealthTopColor.Value end
+    if Options.ESPHealthBottomColor then esplib.healthbar.bottomColor = Options.ESPHealthBottomColor.Value end
+    esplib.healthtext.enabled = espOn and (Toggles.ESPHealthText and Toggles.ESPHealthText.Value or false)
+    if Options.ESPHealthTextColor then esplib.healthtext.color = Options.ESPHealthTextColor.Value end
+    esplib.distance.enabled = espOn and (Toggles.ESPDistance and Toggles.ESPDistance.Value or false)
+    if Options.ESPDistanceColor then esplib.distance.color = Options.ESPDistanceColor.Value end
+    esplib.tracer.enabled = espOn and (Toggles.ESPTracer and Toggles.ESPTracer.Value or false)
+    if Options.ESPTracerColor then esplib.tracer.fillA = Options.ESPTracerColor.Value end
+    if Options.ESPTracerColorB then esplib.tracer.fillB = Options.ESPTracerColorB.Value end
+    if Options.ESPTracerOrigin then esplib.tracer.from = Options.ESPTracerOrigin.Value:lower() end
+    esplib.skeleton.enabled = espOn and (Toggles.ESPSkeleton and Toggles.ESPSkeleton.Value or false)
+    if Options.ESPSkeletonColorA then esplib.skeleton.colorA = Options.ESPSkeletonColorA.Value end
+    if Options.ESPSkeletonColorB then esplib.skeleton.colorB = Options.ESPSkeletonColorB.Value end
+    esplib.weapon.enabled = espOn and (Toggles.ESPWeapon and Toggles.ESPWeapon.Value or false)
     esplib.weapon.fill = Options.ESPWeaponColor and Options.ESPWeaponColor.Value or Color3.new(1,1,1)
-    esplib.circulartarget.enabled = Toggles.ESPEnabled.Value and Toggles.ESPCircularTarget.Value
-    esplib.circulartarget.color = Options.ESPCircularTargetColor.Value
+    esplib.circulartarget.enabled = espOn and (Toggles.ESPCircularTarget and Toggles.ESPCircularTarget.Value or false)
+    if Options.ESPCircularTargetColor then esplib.circulartarget.color = Options.ESPCircularTargetColor.Value end
 end
 
 local espCharacters={}
@@ -2128,28 +2136,43 @@ local function refreshAllCharacters()
     scanCharactersFolder()
 end
 
+local function bindChanged(item, fn)
+    if item and type(item.OnChanged) == "function" then
+        item:OnChanged(fn)
+    end
+end
+
 local function onChange() updateESPSettings(); refreshAllCharacters() end
-Toggles.ESPEnabled:OnChanged(onChange); Toggles.ESPTeamCheck:OnChanged(onChange)
-Options.ESPBoxType:OnChanged(updateESPSettings)
-Options.ESPBoxColorA:OnChanged(updateESPSettings); Options.ESPBoxColorB:OnChanged(updateESPSettings)
-Toggles.ESPBoxFillGradient:OnChanged(updateESPSettings)
-Options.ESPFillColorA:OnChanged(updateESPSettings); Options.ESPFillColorB:OnChanged(updateESPSettings)
-Toggles.ESPBoxFillRotation:OnChanged(updateESPSettings); Options.ESPBoxRotationSpeed:OnChanged(updateESPSettings)
-Toggles.ESPName:OnChanged(updateESPSettings); Options.ESPNameColor:OnChanged(updateESPSettings)
-Toggles.ESPHealth:OnChanged(updateESPSettings)
-Options.ESPHealthTopColor:OnChanged(updateESPSettings); Options.ESPHealthBottomColor:OnChanged(updateESPSettings)
-Toggles.ESPHealthText:OnChanged(updateESPSettings)
-Options.ESPHealthTextColor:OnChanged(updateESPSettings)
-Toggles.ESPDistance:OnChanged(updateESPSettings)
-Options.ESPDistanceColor:OnChanged(updateESPSettings)
-Toggles.ESPTracer:OnChanged(updateESPSettings)
-Options.ESPTracerColor:OnChanged(updateESPSettings); Options.ESPTracerColorB:OnChanged(updateESPSettings)
-Options.ESPTracerOrigin:OnChanged(updateESPSettings)
-Toggles.ESPSkeleton:OnChanged(updateESPSettings)
-Options.ESPSkeletonColorA:OnChanged(updateESPSettings); Options.ESPSkeletonColorB:OnChanged(updateESPSettings)
-Toggles.ESPWeapon:OnChanged(updateESPSettings)
-if Options.ESPWeaponColor then Options.ESPWeaponColor:OnChanged(updateESPSettings) end
-Toggles.ESPCircularTarget:OnChanged(updateESPSettings); Options.ESPCircularTargetColor:OnChanged(updateESPSettings)
+bindChanged(Toggles.ESPEnabled, onChange)
+bindChanged(Toggles.ESPTeamCheck, onChange)
+bindChanged(Options.ESPBoxType, updateESPSettings)
+bindChanged(Options.ESPBoxColorA, updateESPSettings)
+bindChanged(Options.ESPBoxColorB, updateESPSettings)
+bindChanged(Toggles.ESPBoxFillGradient, updateESPSettings)
+bindChanged(Options.ESPFillColorA, updateESPSettings)
+bindChanged(Options.ESPFillColorB, updateESPSettings)
+bindChanged(Toggles.ESPBoxFillRotation, updateESPSettings)
+bindChanged(Options.ESPBoxRotationSpeed, updateESPSettings)
+bindChanged(Toggles.ESPName, updateESPSettings)
+bindChanged(Options.ESPNameColor, updateESPSettings)
+bindChanged(Toggles.ESPHealth, updateESPSettings)
+bindChanged(Options.ESPHealthTopColor, updateESPSettings)
+bindChanged(Options.ESPHealthBottomColor, updateESPSettings)
+bindChanged(Toggles.ESPHealthText, updateESPSettings)
+bindChanged(Options.ESPHealthTextColor, updateESPSettings)
+bindChanged(Toggles.ESPDistance, updateESPSettings)
+bindChanged(Options.ESPDistanceColor, updateESPSettings)
+bindChanged(Toggles.ESPTracer, updateESPSettings)
+bindChanged(Options.ESPTracerColor, updateESPSettings)
+bindChanged(Options.ESPTracerColorB, updateESPSettings)
+bindChanged(Options.ESPTracerOrigin, updateESPSettings)
+bindChanged(Toggles.ESPSkeleton, updateESPSettings)
+bindChanged(Options.ESPSkeletonColorA, updateESPSettings)
+bindChanged(Options.ESPSkeletonColorB, updateESPSettings)
+bindChanged(Toggles.ESPWeapon, updateESPSettings)
+bindChanged(Options.ESPWeaponColor, updateESPSettings)
+bindChanged(Toggles.ESPCircularTarget, updateESPSettings)
+bindChanged(Options.ESPCircularTargetColor, updateESPSettings)
 
 updateESPSettings()
 
@@ -2157,8 +2180,12 @@ Players.PlayerRemoving:Connect(function(p)
     if priorityTargetName and p.Name == priorityTargetName then
         priorityTargetName = nil
         pcall(function()
-            Options.RagePriorityTarget:SetValues(refreshPriorityList())
-            Options.RagePriorityTarget:SetValue("[ AUTO ]")
+            if Options.RagePriorityTarget and Options.RagePriorityTarget.SetValues then
+                Options.RagePriorityTarget:SetValues(refreshPriorityList())
+            end
+            if Options.RagePriorityTarget and Options.RagePriorityTarget.SetValue then
+                Options.RagePriorityTarget:SetValue("[ AUTO ]")
+            end
         end)
     end
 end)
@@ -2208,9 +2235,10 @@ local frameCounter = 0
 
 local function isVisible(target)
     local ignoreList = {LP.Character}
-    local myTeam = get_player_team(LP)
+    local myTeam = get_player_team and get_player_team(LP) or LP.Team
     for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= LP and get_player_team(p) == myTeam and p.Character then
+        local pTeam = get_player_team and get_player_team(p) or p.Team
+        if p ~= LP and pTeam == myTeam and p.Character then
             table.insert(ignoreList, p.Character)
         end
     end
@@ -2252,7 +2280,6 @@ local function FindAllTargets()
     local camera = Workspace.CurrentCamera
     local lchar = LP.Character
     if not lchar then return end
-    local myTeam = get_player_team(LP)
     local screenCenter = camera.ViewportSize / 2
     local sDist, sClose = math.huge, nil
     local rDist, rClose = math.huge, nil
@@ -2279,7 +2306,7 @@ local function FindAllTargets()
     end
 
     if memesenseActive then
-        local chosenPartName = Options.CubeHitPart.Value or "Head"
+        local chosenPartName = (Options.CubeHitPart and Options.CubeHitPart.Value) or "Head"
 
         if lockedTargetInstance and lockedTargetInstance.Parent then
             local charModel = lockedTargetInstance.Parent
@@ -2333,7 +2360,7 @@ local function FindAllTargets()
         if not isEnemy(char) then continue end
 
         if Toggles.Ragebot and Toggles.Ragebot.Value then
-            local rPart = char:FindFirstChild(Options.RageHitPart.Value)
+            local rPart = char:FindFirstChild(Options.RageHitPart and Options.RageHitPart.Value or "Head")
                 or char:FindFirstChild("Head")
                 or char:FindFirstChild("HumanoidRootPart")
             if rPart then
@@ -2411,7 +2438,7 @@ RunService.RenderStepped:Connect(function()
         local targetMode = Options.ShowTargetMode and Options.ShowTargetMode.Value or "Crosshair"
         local absoluteClosestPart = nil
         local minAbsoluteDist = math.huge
-        local myTeam = get_player_team(LP)
+        local myTeam = get_player_team and get_player_team(LP) or LP.Team
         local chosenPartName = Options.CubeHitPart and Options.CubeHitPart.Value or "Head"
 
         if showTargetEnabled then
@@ -2422,7 +2449,7 @@ RunService.RenderStepped:Connect(function()
                         local hum = char:FindFirstChildOfClass("Humanoid")
                         local isDead = char:GetAttribute("Dead") or char:GetAttribute("Invincible") or (hum and hum.Health <= 0)
                         if not isDead then
-                            local vTeam = get_player_team(v)
+                            local vTeam = get_player_team and get_player_team(v) or v.Team
                             if myTeam ~= vTeam then
                                 local pPart = char:FindFirstChild(chosenPartName) or char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
                                 if pPart then
@@ -2497,11 +2524,11 @@ RunService.RenderStepped:Connect(function()
         SilentFovCircle.Position = viewportCenter
         SilentFovCircle.Radius = Options.SilentFovCircleRadius and Options.SilentFovCircleRadius.Value or 50
         SilentFovCircle.Color = Options.SilentFovColor and Options.SilentFovColor.Value or Color3.fromRGB(255, 0, 0)
-        SilentFovCircle.Visible = Toggles.SilentAim and Toggles.SilentAim.Value and Toggles.SilentUseFovCircle and Toggles.SilentUseFovCircle.Value
+        SilentFovCircle.Visible = (Toggles.SilentAim and Toggles.SilentAim.Value and Toggles.SilentUseFovCircle and Toggles.SilentUseFovCircle.Value) or false
         AimbotFovCircle.Position = viewportCenter
         AimbotFovCircle.Radius = Options.AimbotFovCircleRadius and Options.AimbotFovCircleRadius.Value or 50
         AimbotFovCircle.Color = Options.AimbotFovColor and Options.AimbotFovColor.Value or Color3.fromRGB(0, 255, 0)
-        AimbotFovCircle.Visible = Toggles.Aimbot and Toggles.Aimbot.Value and Toggles.AimbotUseFovCircle and Toggles.AimbotUseFovCircle.Value
+        AimbotFovCircle.Visible = (Toggles.Aimbot and Toggles.Aimbot.Value and Toggles.AimbotUseFovCircle and Toggles.AimbotUseFovCircle.Value) or false
     end)
 
     if frameCounter % 2 == 0 then FindAllTargets() end
@@ -2570,7 +2597,7 @@ RunService.RenderStepped:Connect(function()
             if result then
                 BulletImpactV1Part.Parent = Workspace
                 BulletImpactV1Part.CFrame = CFrame.lookAt(result.Position + (result.Normal * 0.02), result.Position + result.Normal)
-                if CubeSmartTarget and memesenseActive and Toggles.CubeAimbotEnabled.Value then
+                if CubeSmartTarget and memesenseActive and Toggles.CubeAimbotEnabled and Toggles.CubeAimbotEnabled.Value then
                     BulletImpactV1Part.Color = Color3.fromRGB(0, 255, 0)
                     selectionBox.Color3 = Color3.fromRGB(0, 255, 0)
                 else
@@ -2601,7 +2628,7 @@ pcall(function()
             pcall(function()
                 local oldSetWeaponRecoil
                 oldSetWeaponRecoil = hookfunction(obj.setWeaponRecoil, function(...)
-                    if Toggles.NoRecoil.Value then return end
+                    if Toggles.NoRecoil and Toggles.NoRecoil.Value then return end
                     return oldSetWeaponRecoil(...)
                 end)
             end)
@@ -2610,7 +2637,7 @@ pcall(function()
             pcall(function()
                 local calculateRecoilOffset
                 calculateRecoilOffset = hookfunction(obj, function(...)
-                    if Toggles.NoRecoil.Value then return UDim2.new() end
+                    if Toggles.NoRecoil and Toggles.NoRecoil.Value then return UDim2.new() end
                     return calculateRecoilOffset(...)
                 end)
             end)
@@ -2619,7 +2646,7 @@ pcall(function()
             pcall(function()
                 local oldweaponkick
                 oldweaponkick = hookfunction(obj.weaponKick, function(p1, p2)
-                    if Toggles.NoRecoil.Value then return end
+                    if Toggles.NoRecoil and Toggles.NoRecoil.Value then return end
                     return oldweaponkick(p1, p2)
                 end)
             end)
@@ -2628,7 +2655,7 @@ pcall(function()
             pcall(function()
                 local oldgettruespread
                 oldgettruespread = hookfunction(obj.getTrueSpread, function(p1)
-                    if Toggles.NoSpread.Value then return 0 end
+                    if Toggles.NoSpread and Toggles.NoSpread.Value then return 0 end
                     return oldgettruespread(p1)
                 end)
             end)
@@ -2637,7 +2664,7 @@ pcall(function()
             pcall(function()
                 local oldflash
                 oldflash = hookfunction(obj, function(...)
-                    if Toggles.Antiflashbang.Value then return end
+                    if Toggles.Antiflashbang and Toggles.Antiflashbang.Value then return end
                     return oldflash(...)
                 end)
             end)
@@ -2646,7 +2673,7 @@ pcall(function()
             pcall(function()
                 local oldsmoke
                 oldsmoke = hookfunction(obj, function(...)
-                    if Toggles.Antismoke.Value then return end
+                    if Toggles.Antismoke and Toggles.Antismoke.Value then return end
                     return oldsmoke(...)
                 end)
             end)
@@ -2744,7 +2771,7 @@ local function createBulletImpact(hitPos)
     impactPart.Anchored = true
     impactPart.CanCollide = false
     impactPart.Material = Enum.Material.Neon
-    impactPart.Color = Options.BulletImpactsColor.Value
+    impactPart.Color = Options.BulletImpactsColor and Options.BulletImpactsColor.Value or Color3.fromRGB(255, 0, 0)
     impactPart.Transparency = 0
     impactPart.Parent = Workspace
     task.spawn(function()
@@ -2792,7 +2819,9 @@ task.spawn(function()
                             local _, onScreen = cam:WorldToViewportPoint(result.Instance.Position)
                             if onScreen then
                                 if not char:GetAttribute("Dead") and not char:GetAttribute("Invincible") then
-                                    if get_player_team(LP) ~= get_player_team(player) then
+                                    local lTeam = get_player_team and get_player_team(LP) or LP.Team
+                                    local pTeam = get_player_team and get_player_team(player) or player.Team
+                                    if lTeam ~= pTeam then
                                         shouldShoot = true
                                     end
                                 end
@@ -2850,7 +2879,9 @@ task.spawn(function()
                             local _, onScreen = cam:WorldToViewportPoint(result.Instance.Position)
                             if onScreen then
                                 if not char:GetAttribute("Dead") and not char:GetAttribute("Invincible") then
-                                    if get_player_team(LP) ~= get_player_team(player) then
+                                    local lTeam = get_player_team and get_player_team(LP) or LP.Team
+                                    local pTeam = get_player_team and get_player_team(player) or player.Team
+                                    if lTeam ~= pTeam then
                                         shouldShoot = true
                                     end
                                 end
@@ -2924,7 +2955,9 @@ pcall(function()
                                     if ancestorModel then
                                         local hitPlayer = Players:GetPlayerFromCharacter(ancestorModel)
                                         if hitPlayer and hitPlayer ~= LP then
-                                            if get_player_team(hitPlayer) ~= get_player_team(LP) then
+                                            local hTeam = get_player_team and get_player_team(hitPlayer) or hitPlayer.Team
+                                            local lTeam = get_player_team and get_player_team(LP) or LP.Team
+                                            if hTeam ~= lTeam then
                                                 isEnemyHit = true
                                             end
                                         end
@@ -2932,7 +2965,7 @@ pcall(function()
                                 end
 
                                 if isEnemyHit or targetPart then
-                                    PlayHitSound()
+                                    if PlayHitSound then pcall(PlayHitSound) end
 
                                     if TriggerHitMarkerEvent then
                                         pcall(function()
@@ -2957,7 +2990,7 @@ task.spawn(function()
                 for _, obj in next, firerateobjs do
                     pcall(function()
                         setreadonly(obj, false)
-                        rawset(obj, "FireRate", math.max(Options.FirerateSlider.Value, 0.01))
+                        rawset(obj, "FireRate", math.max((Options.FirerateSlider and Options.FirerateSlider.Value) or 0.01, 0.01))
                         setreadonly(obj, true)
                     end)
                 end
@@ -3095,7 +3128,7 @@ task.spawn(function()
                 local atmosphere = Lighting:FindFirstChildOfClass("Atmosphere")
                 if not atmosphere then atmosphere = Instance.new("Atmosphere", Lighting) end
                 atmosphere.Density = Options.AtmosphereDensity and Options.AtmosphereDensity.Value or 0.3
-                atmosphere.Haze = Options.Sub-AtmosphereHaze and Options.Sub-AtmosphereHaze.Value or 0
+                atmosphere.Haze = Options["Sub-AtmosphereHaze"] and Options["Sub-AtmosphereHaze"].Value or 0
                 atmosphere.Glare = Options.AtmosphereGlare and Options.AtmosphereGlare.Value or 0
             else
                 local atmosphere = Lighting:FindFirstChildOfClass("Atmosphere")
