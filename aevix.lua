@@ -10,7 +10,6 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-local ContextActionService = game:GetService("ContextActionService")
 local Workspace = game:GetService("Workspace")
 local Lighting = game:GetService("Lighting")
 local TweenService = game:GetService("TweenService")
@@ -169,7 +168,7 @@ local State = {
     AutoSprintEnabled = false,
     CrouchJumpAssist = false,
 
-    -- Visuals & World
+    -- Visuals
     FOVEnabled = false,
     CustomFOV = 90,
     KeepScopeFOV = true,
@@ -234,13 +233,6 @@ local State = {
     ViewmodelColor = Color3.fromRGB(130, 190, 255),
     ViewmodelTransp = 0,
 
-    -- Skin & Knife Changer
-    SkinChangerEnabled = false,
-    CustomKnifeEnabled = false,
-    SelectedKnife = "Butterfly Knife",
-    SkinWear = "Factory New",
-    SelectedSkins = {},
-
     -- Menu UI
     MenuCursorEnabled = true,
 
@@ -301,14 +293,6 @@ local Runtime = {
     RecentAimTarget = nil,
     RecentAimTargetAt = 0,
     ReloadHookedAnimators = setmetatable({}, { __mode = "k" }),
-    KnifeVM = nil,
-    KnifeAnimator = nil,
-    KnifeSpawned = false,
-    KnifeInspecting = false,
-    KnifeSwinging = false,
-    KnifeLastAttack = 0,
-    KnifeAnims = {},
-    LastSkinScanAt = 0,
 }
 
 --// Debug Logging
@@ -3526,415 +3510,9 @@ local function stepVisuals()
     end
 end
 
---// Skin & Custom Knife Changer (based on skinchangerreference.txt)
-local KNIFE_OFFSETS = {
-    ["Karambit"] = { Offset = CFrame.new(0, -1.5, 1.5) },
-    ["Butterfly Knife"] = { Offset = CFrame.new(0, -1.5, 1.5) },
-    ["M9 Bayonet"] = { Offset = CFrame.new(0, -1.5, 1) },
-    ["Flip Knife"] = { Offset = CFrame.new(0, -1.5, 1.25) },
-    ["Gut Knife"] = { Offset = CFrame.new(0, -1.5, 0.5) },
-}
-
-local SKIN_KNIVES = { "Karambit", "Butterfly Knife", "M9 Bayonet", "Flip Knife", "Gut Knife", "T Knife", "CT Knife" }
-local SKIN_GLOVES = { "Sports Gloves" }
-local SKIN_CT_WEAPONS = { "USP-S", "Five-SeveN", "MP9", "FAMAS", "M4A1-S", "M4A4", "AUG" }
-local SKIN_SHARED_WEAPONS = { "P250", "Desert Eagle", "Dual Berettas", "Negev", "P90", "Nova", "XM1014", "AWP", "SSG 08" }
-local SKIN_GLOVE_SET = { ["Sports Gloves"] = true }
-local SKIN_IGNORE_SET = {
-    ["HE Grenade"] = true, ["Incendiary Grenade"] = true, ["Molotov"] = true,
-    ["Smoke Grenade"] = true, ["Flashbang"] = true, ["Decoy Grenade"] = true,
-    ["C4"] = true, ["CT Glove"] = true, ["T Glove"] = true,
-}
-
-local ACTION_INSPECT_KNIFE = "aevix_InspectKnifeAction"
-local ACTION_ATTACK_KNIFE = "aevix_AttackKnifeAction"
-local KNIFE_ATTACK_COOLDOWN = 1
-
-local function getSkinsFolder()
-    local assets = ReplicatedStorage:FindFirstChild("Assets")
-    return assets and assets:FindFirstChild("Skins")
-end
-
-local function getSkinOptionsForWeapon(weaponName)
-    local skinsFolder = getSkinsFolder()
-    local folder = skinsFolder and skinsFolder:FindFirstChild(weaponName)
-    local opts = { "Default" }
-    if folder then
-        for _, child in ipairs(folder:GetChildren()) do
-            table.insert(opts, child.Name)
-        end
-    end
-    return opts
-end
-
-local function isSkinCharacterAlive()
-    local chars = Workspace:FindFirstChild("Characters")
-    if not chars or not LocalPlayer then
-        return nil
-    end
-    local t = chars:FindFirstChild("Terrorists")
-    local ct = chars:FindFirstChild("Counter-Terrorists")
-    return (t and t:FindFirstChild(LocalPlayer.Name))
-        or (ct and ct:FindFirstChild(LocalPlayer.Name))
-        or chars:FindFirstChild(LocalPlayer.Name)
-end
-
-local function cleanKnifePart(part)
-    if not part or not part:IsA("BasePart") then
-        return
-    end
-    part.CanCollide = false
-    part.Anchored = false
-    part.CastShadow = false
-    part.CanTouch = false
-    part.CanQuery = false
-end
-
-local function hideOriginalKnifeInCamera(knife)
-    if not knife then
-        return
-    end
-    for _, desc in ipairs(knife:GetDescendants()) do
-        if desc:IsA("BasePart") or desc:IsA("MeshPart") or desc:IsA("Texture") then
-            pcall(function()
-                desc.Transparency = 1
-            end)
-        end
-    end
-end
-
-local function playKnifeSound(folderName, soundName)
-    local soundsRoot = ReplicatedStorage:FindFirstChild("Sounds")
-    local weaponSounds = soundsRoot and soundsRoot:FindFirstChild(State.SelectedKnife)
-    local subFolder = weaponSounds and weaponSounds:FindFirstChild(folderName)
-    local template = subFolder and subFolder:FindFirstChild(soundName)
-    local cam = Workspace.CurrentCamera
-    if not (template and cam) then
-        return nil
-    end
-    local snd = template:Clone()
-    snd.Parent = cam
-    pcall(function()
-        snd:Play()
-    end)
-    snd.Ended:Once(function()
-        pcall(function()
-            snd:Destroy()
-        end)
-    end)
-    return snd
-end
-
-local function attachKnifeAsset(vmModel, folder, armPartName, assetModelName, finalName, offset)
-    local targetArm = vmModel and vmModel:FindFirstChild(armPartName)
-    local assetTemplate = folder and folder:FindFirstChild(assetModelName)
-    if not (targetArm and assetTemplate) then
-        return
-    end
-    local assetClone = assetTemplate:Clone()
-    cleanKnifePart(assetClone)
-    assetClone.Name = finalName
-    assetClone.Parent = targetArm
-
-    local motor = Instance.new("Motor6D")
-    motor.Part0 = targetArm
-    motor.Part1 = assetClone
-    motor.C0 = offset
-    motor.Parent = targetArm
-end
-
-local function removeCustomKnifeViewmodel()
-    Runtime.KnifeSpawned = false
-    Runtime.KnifeInspecting = false
-    Runtime.KnifeSwinging = false
-    table.clear(Runtime.KnifeAnims)
-    pcall(function()
-        ContextActionService:UnbindAction(ACTION_INSPECT_KNIFE)
-        ContextActionService:UnbindAction(ACTION_ATTACK_KNIFE)
-    end)
-    if Runtime.KnifeVM then
-        pcall(function()
-            Runtime.KnifeVM:Destroy()
-        end)
-        Runtime.KnifeVM = nil
-    end
-    Runtime.KnifeAnimator = nil
-end
-
-local function handleCustomKnifeAction(actionName, inputState)
-    if inputState ~= Enum.UserInputState.Begin then
-        return Enum.ContextActionResult.Pass
-    end
-    if not Runtime.KnifeSpawned or not Runtime.KnifeAnimator or not isSkinCharacterAlive() then
-        return Enum.ContextActionResult.Pass
-    end
-    local anims = Runtime.KnifeAnims
-
-    if actionName == ACTION_INSPECT_KNIFE then
-        if (anims.Equip and anims.Equip.IsPlaying) or Runtime.KnifeInspecting or Runtime.KnifeSwinging then
-            return Enum.ContextActionResult.Pass
-        end
-        Runtime.KnifeInspecting = true
-        if anims.Idle then pcall(function() anims.Idle:Stop() end) end
-        if anims.Inspect then
-            pcall(function() anims.Inspect:Play() end)
-            anims.Inspect.Stopped:Once(function()
-                Runtime.KnifeInspecting = false
-            end)
-        else
-            Runtime.KnifeInspecting = false
-        end
-    elseif actionName == ACTION_ATTACK_KNIFE then
-        local now = os.clock()
-        if (anims.Equip and anims.Equip.IsPlaying) or (now - (Runtime.KnifeLastAttack or 0) < KNIFE_ATTACK_COOLDOWN) then
-            return Enum.ContextActionResult.Pass
-        end
-        Runtime.KnifeLastAttack = now
-        if Runtime.KnifeInspecting then
-            Runtime.KnifeInspecting = false
-            if anims.Inspect then pcall(function() anims.Inspect:Stop() end) end
-        end
-        Runtime.KnifeSwinging = true
-        if anims.Idle then pcall(function() anims.Idle:Stop() end) end
-
-        local pool = {}
-        if anims.HeavySwing then table.insert(pool, anims.HeavySwing) end
-        if anims.Swing1 then table.insert(pool, anims.Swing1) end
-        if anims.Swing2 then table.insert(pool, anims.Swing2) end
-
-        local chosen = (#pool > 0) and pool[math.random(1, #pool)] or nil
-        if chosen then
-            local soundFolder = (chosen == anims.HeavySwing and "HitOne")
-                or (chosen == anims.Swing1 and "HitTwo")
-                or "HitThree"
-            pcall(function() chosen:Play() end)
-            local s = playKnifeSound(soundFolder, "1")
-            if s then
-                pcall(function() s.Volume = 5 end)
-            end
-            chosen.Stopped:Once(function()
-                Runtime.KnifeSwinging = false
-            end)
-        else
-            Runtime.KnifeSwinging = false
-        end
-    end
-
-    return Enum.ContextActionResult.Pass
-end
-
-local function spawnCustomKnifeViewmodel(originalKnife)
-    if Runtime.KnifeSpawned or not State.CustomKnifeEnabled or State.Unloaded then
-        return
-    end
-    local myModel = isSkinCharacterAlive()
-    local cam = Workspace.CurrentCamera
-    local assets = ReplicatedStorage:FindFirstChild("Assets")
-    local weaponsRoot = assets and assets:FindFirstChild("Weapons")
-    local knifeTemplate = weaponsRoot and weaponsRoot:FindFirstChild(State.SelectedKnife)
-    local knifeCfg = KNIFE_OFFSETS[State.SelectedKnife]
-    if not (myModel and cam and knifeTemplate and knifeCfg) then
-        return
-    end
-
-    local vmTemplate = knifeTemplate:FindFirstChild("Camera")
-    if not vmTemplate then
-        return
-    end
-
-    Runtime.KnifeSpawned = true
-    local vmModel = vmTemplate:Clone()
-    vmModel.Name = State.SelectedKnife
-    vmModel.Parent = cam
-    Runtime.KnifeVM = vmModel
-
-    for _, desc in ipairs(vmModel:GetDescendants()) do
-        cleanKnifePart(desc)
-    end
-    hideOriginalKnifeInCamera(originalKnife)
-
-    local sideName = myModel.Parent and myModel.Parent.Name or ""
-    if sideName == "Terrorists" then
-        local tGloves = weaponsRoot:FindFirstChild("T Glove")
-        attachKnifeAsset(vmModel, tGloves, "Left Arm", "Left Arm", "Glove", CFrame.new(0, 0, -1.5))
-        attachKnifeAsset(vmModel, tGloves, "Right Arm", "Right Arm", "Glove", CFrame.new(0, 0, -1.5))
-    else
-        local sleevesRoot = assets:FindFirstChild("Sleeves")
-        local sleeves = sleevesRoot and sleevesRoot:FindFirstChild("IDF")
-        local ctGloves = weaponsRoot:FindFirstChild("CT Glove")
-        attachKnifeAsset(vmModel, sleeves, "Left Arm", "Left Arm", "Sleeve", CFrame.new(0, 0, 0.5))
-        attachKnifeAsset(vmModel, ctGloves, "Left Arm", "Left Arm", "Glove", CFrame.new(0, 0, -1.5))
-        attachKnifeAsset(vmModel, sleeves, "Right Arm", "Right Arm", "Sleeve", CFrame.new(0, 0, 0.5))
-        attachKnifeAsset(vmModel, ctGloves, "Right Arm", "Right Arm", "Glove", CFrame.new(0, 0, -1.5))
-    end
-
-    local animCtrl = vmModel:FindFirstChildOfClass("AnimationController") or vmModel:FindFirstChildOfClass("Animator")
-    local animator = animCtrl and (animCtrl:FindFirstChildWhichIsA("Animator") or animCtrl)
-    local animRoot = assets:FindFirstChild("WeaponAnimations")
-    local knifeAnimFolder = animRoot and animRoot:FindFirstChild(State.SelectedKnife)
-    local camAnims = knifeAnimFolder and knifeAnimFolder:FindFirstChild("CameraAnimations")
-
-    Runtime.KnifeAnimator = animator
-    table.clear(Runtime.KnifeAnims)
-    if animator and camAnims then
-        local function loadAnim(n)
-            local obj = camAnims:FindFirstChild(n)
-            if obj and obj:IsA("Animation") then
-                local ok, tr = pcall(function() return animator:LoadAnimation(obj) end)
-                if ok then return tr end
-            end
-            return nil
-        end
-        Runtime.KnifeAnims.Equip = loadAnim("Equip")
-        Runtime.KnifeAnims.Idle = loadAnim("Idle")
-        Runtime.KnifeAnims.Inspect = loadAnim("Inspect")
-        Runtime.KnifeAnims.HeavySwing = loadAnim("Heavy Swing")
-        Runtime.KnifeAnims.Swing1 = loadAnim("Swing1")
-        Runtime.KnifeAnims.Swing2 = loadAnim("Swing2")
-    end
-
-    if vmModel.PrimaryPart then
-        pcall(function()
-            vmModel:SetPrimaryPartCFrame(cam.CFrame * CFrame.new(0, -1.5, 5))
-            TweenService:Create(vmModel.PrimaryPart, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-                CFrame = cam.CFrame * knifeCfg.Offset,
-            }):Play()
-        end)
-    end
-
-    if Runtime.KnifeAnims.Equip then
-        pcall(function() Runtime.KnifeAnims.Equip:Play() end)
-    end
-    playKnifeSound("Equip", "1")
-
-    pcall(function()
-        ContextActionService:BindAction(ACTION_INSPECT_KNIFE, handleCustomKnifeAction, false, Enum.KeyCode.F)
-        ContextActionService:BindAction(ACTION_ATTACK_KNIFE, handleCustomKnifeAction, false, Enum.UserInputType.MouseButton1)
-    end)
-end
-
-local function applySkinToCameraModel(model)
-    if not model or not State.SkinChangerEnabled or not isSkinCharacterAlive() then
-        return
-    end
-    local skinsFolder = getSkinsFolder()
-    if not skinsFolder then
-        return
-    end
-    local cam = Workspace.CurrentCamera
-    if not cam then
-        return
-    end
-
-    local wear = State.SkinWear or "Factory New"
-    local skinName = State.SelectedSkins[model.Name]
-
-    pcall(function()
-        -- Apply glove skin onto Left/Right Arm Glove meshes in camera models
-        local gloveSkinName = State.SelectedSkins["Sports Gloves"]
-        if gloveSkinName and gloveSkinName ~= "Default" then
-            local gloveFolder = skinsFolder:FindFirstChild("Sports Gloves")
-            local gloveSkin = gloveFolder and gloveFolder:FindFirstChild(gloveSkinName)
-            local gloveSource = gloveSkin and gloveSkin:FindFirstChild("Camera") and gloveSkin.Camera:FindFirstChild(wear)
-            if gloveSource then
-                for _, obj in ipairs(cam:GetChildren()) do
-                    if obj:FindFirstChild("Left Arm") or obj:FindFirstChild("Right Arm") then
-                        for _, side in ipairs({ "Left Arm", "Right Arm" }) do
-                            local arm = obj:FindFirstChild(side)
-                            local src = gloveSource:FindFirstChild(side)
-                            local gloveMesh = arm and arm:FindFirstChild("Glove")
-                            if gloveMesh and src then
-                                local existing = gloveMesh:FindFirstChildOfClass("SurfaceAppearance")
-                                if existing then existing:Destroy() end
-                                local clone = src:Clone()
-                                clone.Name = "SurfaceAppearance"
-                                clone.Parent = gloveMesh
-                            end
-                        end
-                    end
-                end
-            end
-        end
-
-        -- Apply weapon/knife skin onto weapon parts
-        if not SKIN_GLOVE_SET[model.Name] and skinName and skinName ~= "Default" then
-            local skinFolder = skinsFolder:FindFirstChild(model.Name)
-            local skinType = skinFolder and skinFolder:FindFirstChild(skinName)
-            local sourceFolder = skinType and skinType:FindFirstChild("Camera") and skinType.Camera:FindFirstChild(wear)
-            local weaponFolder = model:FindFirstChild("Weapon")
-            if sourceFolder and weaponFolder then
-                for _, part in ipairs(weaponFolder:GetDescendants()) do
-                    if part:IsA("BasePart") then
-                        local newSkin = sourceFolder:FindFirstChild(part.Name)
-                        if newSkin then
-                            local existing = part:FindFirstChildOfClass("SurfaceAppearance")
-                            if existing then existing:Destroy() end
-                            local clone = newSkin:Clone()
-                            clone.Name = "SurfaceAppearance"
-                            clone.Parent = part
-                        end
-                    end
-                end
-            end
-        end
-
-        model:SetAttribute("SkinApplied", tostring(skinName or "") .. "|" .. tostring(gloveSkinName or ""))
-    end)
-end
-
-local function stepSkinAndKnifeChanger()
-    if State.Unloaded then
-        return
-    end
-    local cam = Workspace.CurrentCamera
-    local living = isSkinCharacterAlive()
-
-    if Runtime.KnifeSpawned and Runtime.KnifeVM and Runtime.KnifeVM.PrimaryPart and cam then
-        local knifeCfg = KNIFE_OFFSETS[State.SelectedKnife]
-        if knifeCfg then
-            pcall(function()
-                Runtime.KnifeVM.PrimaryPart.CFrame = cam.CFrame * knifeCfg.Offset
-            end)
-            local anims = Runtime.KnifeAnims
-            if not (anims.Equip and anims.Equip.IsPlaying) and not Runtime.KnifeInspecting and not Runtime.KnifeSwinging then
-                if anims.Idle and not anims.Idle.IsPlaying then
-                    pcall(function() anims.Idle:Play() end)
-                end
-            end
-        end
-    end
-
-    local currentKnife = cam and (cam:FindFirstChild("T Knife") or cam:FindFirstChild("CT Knife"))
-    if State.CustomKnifeEnabled and living and currentKnife and not Runtime.KnifeSpawned then
-        spawnCustomKnifeViewmodel(currentKnife)
-    elseif (not State.CustomKnifeEnabled or not currentKnife or not living) and Runtime.KnifeSpawned then
-        removeCustomKnifeViewmodel()
-    end
-
-    local now = os.clock()
-    if (now - (Runtime.LastSkinScanAt or 0)) < 0.25 then
-        return
-    end
-    Runtime.LastSkinScanAt = now
-
-    if State.SkinChangerEnabled and living and cam then
-        local gloveSkinName = State.SelectedSkins["Sports Gloves"] or ""
-        for _, obj in ipairs(cam:GetChildren()) do
-            if obj ~= Runtime.KnifeVM then
-                local wSkin = State.SelectedSkins[obj.Name]
-                local sig = tostring(wSkin or "") .. "|" .. tostring(gloveSkinName)
-                if (wSkin or (gloveSkinName ~= "" and gloveSkinName ~= "Default")) and obj:GetAttribute("SkinApplied") ~= sig then
-                    applySkinToCameraModel(obj)
-                end
-            end
-        end
-    end
-end
-
 local function stepOtherFeatures()
     local cam = Workspace.CurrentCamera
     stepVisuals()
-    stepSkinAndKnifeChanger()
     stepInstantReload()
     pollKillLogs()
 
@@ -4060,8 +3638,8 @@ local Palette = {
     MutedText = Color3.fromRGB(152, 149, 172),
 }
 
-local WIN_SIZE = UDim2.new(0, 700, 0, 470)
-local WIN_POS = UDim2.new(0.5, -350, 0.5, -235)
+local WIN_SIZE = UDim2.new(0, 680, 0, 460)
+local WIN_POS = UDim2.new(0.5, -340, 0.5, -230)
 local MIN_WIN_SIZE = UDim2.new(0, 260, 0, 34)
 local CHAM_MATERIALS = { "ForceField", "Neon", "Glass", "Metal", "SmoothPlastic" }
 
@@ -4328,7 +3906,7 @@ function LinoriaStyleUI:CreateWindow(opts)
     function winObj:AddTab(tabName)
         local tabBtn = Instance.new("TextButton")
         tabBtn.Name = tabName .. "_Tab"
-        tabBtn.Size = UDim2.new(0, 92, 1, -6)
+        tabBtn.Size = UDim2.new(0, 96, 1, -6)
         tabBtn.BackgroundColor3 = Palette.ControlBg
         tabBtn.BackgroundTransparency = 1
         tabBtn.Text = tabName
@@ -4618,8 +4196,7 @@ function LinoriaStyleUI:CreateWindow(opts)
             end
 
             function gbAPI:AddDropdown(label, listOpts, defaultOpt, callback)
-                local itemsList = (type(listOpts) == "table" and #listOpts > 0) and listOpts or { "Default" }
-                local chosen = defaultOpt or itemsList[1]
+                local chosen = defaultOpt or listOpts[1]
                 local open = false
 
                 local holder = Instance.new("Frame")
@@ -4666,16 +4243,11 @@ function LinoriaStyleUI:CreateWindow(opts)
                 chev.ZIndex = 9
                 chev.Parent = ddBtn
 
-                local maxPopupH = 180
-                local popupH = math.min(maxPopupH, #itemsList * 22 + 6)
-                local popup = Instance.new("ScrollingFrame")
+                local popupH = #listOpts * 22 + 6
+                local popup = Instance.new("Frame")
                 popup.Size = UDim2.new(0, 160, 0, popupH)
                 popup.BackgroundColor3 = Palette.TopBar
                 popup.BorderSizePixel = 0
-                popup.ScrollBarThickness = 3
-                popup.ScrollBarImageColor3 = Palette.Accent
-                popup.CanvasSize = UDim2.new(0, 0, 0, 0)
-                popup.AutomaticCanvasSize = Enum.AutomaticSize.Y
                 popup.Visible = false
                 popup.ZIndex = 50
                 popup.Parent = gui
@@ -4709,9 +4281,8 @@ function LinoriaStyleUI:CreateWindow(opts)
                     end
                     local ap = ddBtn.AbsolutePosition
                     local asz = ddBtn.AbsoluteSize
-                    local py = math.clamp(ap.Y + asz.Y + 2, 8, gui.AbsoluteSize.Y - popupH - 8)
                     popup.Size = UDim2.new(0, asz.X, 0, popupH)
-                    popup.Position = UDim2.fromOffset(ap.X, py)
+                    popup.Position = UDim2.fromOffset(ap.X, ap.Y + asz.Y + 2)
                     open = true
                     popup.Visible = true
                     chev.Text = "^"
@@ -4719,7 +4290,7 @@ function LinoriaStyleUI:CreateWindow(opts)
                 end
 
                 local btns = {}
-                for _, itemVal in ipairs(itemsList) do
+                for _, itemVal in ipairs(listOpts) do
                     local ob = Instance.new("TextButton")
                     ob.Size = UDim2.new(1, 0, 0, 20)
                     ob.BackgroundColor3 = (itemVal == chosen) and Palette.Accent or Palette.ControlBg
@@ -4793,7 +4364,7 @@ function LinoriaStyleUI:CreateWindow(opts)
                 corner(chip, 3)
                 stroke(chip, Palette.Border, 1)
 
-                local popW, popH = 204, 152
+                local popW, popH = 196, 136
                 local pop = Instance.new("Frame")
                 pop.Size = UDim2.new(0, popW, 0, popH)
                 pop.BackgroundColor3 = Palette.TopBar
@@ -4804,45 +4375,17 @@ function LinoriaStyleUI:CreateWindow(opts)
                 corner(pop, 4)
                 stroke(pop, Palette.Accent, 1)
 
-                local popHeader = Instance.new("TextLabel")
-                popHeader.Size = UDim2.new(1, -34, 0, 20)
-                popHeader.Position = UDim2.new(0, 8, 0, 2)
-                popHeader.BackgroundTransparency = 1
-                popHeader.Text = tostring(label)
-                popHeader.TextColor3 = Palette.Text
-                popHeader.Font = Enum.Font.Code
-                popHeader.TextSize = 11
-                popHeader.TextXAlignment = Enum.TextXAlignment.Left
-                popHeader.ZIndex = 56
-                popHeader.Parent = pop
-
-                local closeXBtn = Instance.new("TextButton")
-                closeXBtn.Size = UDim2.new(0, 18, 0, 18)
-                closeXBtn.Position = UDim2.new(1, -22, 0, 3)
-                closeXBtn.BackgroundColor3 = Palette.ControlBg
-                closeXBtn.BorderSizePixel = 0
-                closeXBtn.Text = "X"
-                closeXBtn.TextColor3 = Palette.Text
-                closeXBtn.Font = Enum.Font.Code
-                closeXBtn.TextSize = 11
-                closeXBtn.AutoButtonColor = false
-                closeXBtn.ZIndex = 58
-                closeXBtn.Parent = pop
-                corner(closeXBtn, 3)
-                stroke(closeXBtn, Palette.Border, 1)
-
                 local wheel = Instance.new("Frame")
-                wheel.Size = UDim2.new(0, 92, 0, 92)
-                wheel.Position = UDim2.new(0, 10, 0, 26)
+                wheel.Size = UDim2.new(0, 96, 0, 96)
+                wheel.Position = UDim2.new(0, 10, 0, 10)
                 wheel.BackgroundColor3 = Color3.new(1, 1, 1)
                 wheel.BorderSizePixel = 0
                 wheel.ZIndex = 56
                 wheel.Parent = pop
-                corner(wheel, 46)
+                corner(wheel, 48)
                 stroke(wheel, Palette.Border, 1)
 
                 local wGrad = Instance.new("UIGradient")
-                wGrad.Rotation = 0
                 wGrad.Color = ColorSequence.new({
                     ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 0, 0)),
                     ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 255, 0)),
@@ -4873,8 +4416,8 @@ function LinoriaStyleUI:CreateWindow(opts)
                 wheelHit.Parent = wheel
 
                 local valSlider = Instance.new("TextButton")
-                valSlider.Size = UDim2.new(0, 14, 0, 92)
-                valSlider.Position = UDim2.new(0, 112, 0, 26)
+                valSlider.Size = UDim2.new(0, 14, 0, 96)
+                valSlider.Position = UDim2.new(0, 114, 0, 10)
                 valSlider.BackgroundColor3 = Color3.new(1, 1, 1)
                 valSlider.BorderSizePixel = 0
                 valSlider.Text = ""
@@ -4894,7 +4437,7 @@ function LinoriaStyleUI:CreateWindow(opts)
 
                 local swatchStrip = Instance.new("Frame")
                 swatchStrip.Size = UDim2.new(1, -20, 0, 16)
-                swatchStrip.Position = UDim2.new(0, 10, 0, 126)
+                swatchStrip.Position = UDim2.new(0, 10, 0, 112)
                 swatchStrip.BackgroundTransparency = 1
                 swatchStrip.ZIndex = 56
                 swatchStrip.Parent = pop
@@ -4907,10 +4450,10 @@ function LinoriaStyleUI:CreateWindow(opts)
                 local function refreshColor(emit)
                     curCol = Color3.fromHSV(math.clamp(h, 0, 1), math.clamp(s, 0, 1), math.clamp(v, 0, 1))
                     chip.BackgroundColor3 = curCol
-                    wGrad.Rotation = 0
-                    local rad = math.clamp(s, 0, 1) * 42
+                    wGrad.Rotation = (h * 360) % 360
+                    local rad = math.clamp(s, 0, 1) * 44
                     local ang = h * math.pi * 2
-                    knob.Position = UDim2.fromOffset(46 + math.cos(ang) * rad, 46 + math.sin(ang) * rad)
+                    knob.Position = UDim2.fromOffset(48 + math.cos(ang) * rad, 48 + math.sin(ang) * rad)
                     if emit and callback then
                         callback(curCol)
                     end
@@ -4920,7 +4463,7 @@ function LinoriaStyleUI:CreateWindow(opts)
 
                 for _, pc in ipairs(COLOR_PRESETS) do
                     local sb = Instance.new("TextButton")
-                    sb.Size = UDim2.new(0, 19, 1, 0)
+                    sb.Size = UDim2.new(0, 18, 1, 0)
                     sb.BackgroundColor3 = pc
                     sb.BorderSizePixel = 0
                     sb.Text = ""
@@ -4935,12 +4478,8 @@ function LinoriaStyleUI:CreateWindow(opts)
                 end
 
                 local isOpen = false
-                local pickingWheel, pickingVal = false, false
-
                 local function closePicker()
                     isOpen = false
-                    pickingWheel = false
-                    pickingVal = false
                     pop.Visible = false
                     if Runtime.CloseActiveDropdown == closePicker then
                         Runtime.CloseActiveDropdown = nil
@@ -4961,10 +4500,7 @@ function LinoriaStyleUI:CreateWindow(opts)
                     Runtime.CloseActiveDropdown = closePicker
                 end
 
-                closeXBtn.MouseButton1Click:Connect(function()
-                    closePicker()
-                end)
-
+                local pickingWheel, pickingVal = false, false
                 local function setFromWheel(mx, my)
                     local wp = wheel.AbsolutePosition
                     local ws = wheel.AbsoluteSize
@@ -5081,7 +4617,6 @@ local function unloadAevix()
     if type(Runtime.CloseActiveDropdown) == "function" then
         pcall(Runtime.CloseActiveDropdown)
     end
-    pcall(removeCustomKnifeViewmodel)
     pcall(restoreAllVisuals)
     pcall(function()
         RunService:UnbindFromRenderStep("aevix_Aimbot")
@@ -5240,80 +4775,6 @@ if Window then
         end
     end)
 
-    -- Skins Tab
-    local SkinsTab = Window:AddTab("Skins")
-    local SkinCtrlBox = SkinsTab:AddLeftGroupbox("Skin & Knife Controls")
-    SkinCtrlBox:AddToggle("Enable SkinChanger", State.SkinChangerEnabled, function(v)
-        State.SkinChangerEnabled = v
-        Runtime.LastSkinScanAt = 0
-        if not v then
-            local cam = Workspace.CurrentCamera
-            if cam then
-                for _, obj in ipairs(cam:GetChildren()) do
-                    pcall(function() obj:SetAttribute("SkinApplied", nil) end)
-                end
-            end
-        end
-    end)
-    SkinCtrlBox:AddDropdown("Wear", { "Factory New", "Minimal Wear", "Field-Tested", "Well-Worn", "Battle-Scarred" }, State.SkinWear, function(v)
-        State.SkinWear = v
-        Runtime.LastSkinScanAt = 0
-    end)
-    SkinCtrlBox:AddToggle("Enabled Custom Knife", State.CustomKnifeEnabled, function(v)
-        State.CustomKnifeEnabled = v
-        if not v then
-            removeCustomKnifeViewmodel()
-        end
-    end)
-    SkinCtrlBox:AddDropdown("Selected Custom Knife", { "Butterfly Knife", "Karambit", "M9 Bayonet", "Flip Knife", "Gut Knife" }, State.SelectedKnife, function(v)
-        State.SelectedKnife = v
-        if Runtime.KnifeSpawned then
-            removeCustomKnifeViewmodel()
-        end
-    end)
-
-    local function bindWeaponSkinDropdown(box, weaponName)
-        local opts = getSkinOptionsForWeapon(weaponName)
-        State.SelectedSkins[weaponName] = State.SelectedSkins[weaponName] or opts[1]
-        box:AddDropdown(weaponName, opts, State.SelectedSkins[weaponName], function(chosenSkin)
-            State.SelectedSkins[weaponName] = chosenSkin
-            Runtime.LastSkinScanAt = 0
-            local cam = Workspace.CurrentCamera
-            if cam and State.SkinChangerEnabled then
-                for _, obj in ipairs(cam:GetChildren()) do
-                    if obj ~= Runtime.KnifeVM then
-                        pcall(function() obj:SetAttribute("SkinApplied", nil) end)
-                        applySkinToCameraModel(obj)
-                    end
-                end
-            end
-        end)
-    end
-
-    for _, kName in ipairs(SKIN_KNIVES) do
-        bindWeaponSkinDropdown(SkinCtrlBox, kName)
-    end
-    for _, gName in ipairs(SKIN_GLOVES) do
-        bindWeaponSkinDropdown(SkinCtrlBox, gName)
-    end
-
-    local SkinWepsBox = SkinsTab:AddRightGroupbox("CT & Shared Weapons")
-    for _, wName in ipairs(SKIN_CT_WEAPONS) do
-        bindWeaponSkinDropdown(SkinWepsBox, wName)
-    end
-    for _, wName in ipairs(SKIN_SHARED_WEAPONS) do
-        bindWeaponSkinDropdown(SkinWepsBox, wName)
-    end
-    local skinsRoot = getSkinsFolder()
-    if skinsRoot then
-        for _, f in ipairs(skinsRoot:GetChildren()) do
-            local n = f.Name
-            if not SKIN_IGNORE_SET[n] and State.SelectedSkins[n] == nil then
-                bindWeaponSkinDropdown(SkinWepsBox, n)
-            end
-        end
-    end
-
     -- Misc Tab
     local MiscTab = Window:AddTab("Misc")
     local GunModsBox = MiscTab:AddLeftGroupbox("Recoil & Spread Control")
@@ -5323,13 +4784,7 @@ if Window then
     GunModsBox:AddToggle("No Spread While Jumping", State.NoJumpSpread, function(v) State.NoJumpSpread = v end)
     GunModsBox:AddToggle("Instant Reload", State.InstantReload, function(v) State.InstantReload = v end)
 
-    local WorldBox = MiscTab:AddRightGroupbox("World")
-    WorldBox:AddToggle("Sky Color", State.SkyColorEnabled, function(v) State.SkyColorEnabled = v; applyWorldVisuals() end)
-    WorldBox:AddColorPicker("Sky Color Value", State.SkyColor, function(c) State.SkyColor = c; applyWorldVisuals() end)
-    WorldBox:AddToggle("Ambient Color", State.AmbientEnabled, function(v) State.AmbientEnabled = v; applyWorldVisuals() end)
-    WorldBox:AddColorPicker("Ambient Color Value", State.AmbientColor, function(c) State.AmbientColor = c; applyWorldVisuals() end)
-    WorldBox:AddToggle("No Fog", State.NoFog, function(v) State.NoFog = v; applyWorldVisuals() end)
-    WorldBox:AddToggle("Fullbright", State.Fullbright, function(v) State.Fullbright = v; applyWorldVisuals() end)
+    local WorldBox = MiscTab:AddRightGroupbox("World & Utility")
     WorldBox:AddToggle("No Flash", State.NoFlash, function(v) State.NoFlash = v end)
     WorldBox:AddToggle("No Smoke", State.NoSmoke, function(v)
         State.NoSmoke = v
@@ -5337,6 +4792,7 @@ if Window then
             clearActiveSmokes()
         end
     end)
+    WorldBox:AddToggle("Fullbright", State.Fullbright, function(v) State.Fullbright = v; applyWorldVisuals() end)
 
     -- Debug Tab
     local DebugTab = Window:AddTab("Debug")
@@ -5431,9 +4887,6 @@ if Window then
         State.TeamChamsEnabled = false
         State.FOVEnabled = false
         State.ThirdPersonEnabled = false
-        State.SkyColorEnabled = false
-        State.AmbientEnabled = false
-        State.NoFog = false
         State.Fullbright = false
         State.NoSmoke = false
         Runtime.LastVisualScanAt = 0
