@@ -4457,7 +4457,7 @@ function LinoriaStyleUI:CreateWindow(opts)
                 corner(chip, 3)
                 stroke(chip, Palette.Border, 1)
 
-                local popW, popH = 204, 160
+                local popW, popH = 216, 168
                 local pop = Instance.new("Frame")
                 pop.Size = UDim2.new(0, popW, 0, popH)
                 pop.BackgroundColor3 = Palette.TopBar
@@ -4563,9 +4563,45 @@ function LinoriaStyleUI:CreateWindow(opts)
                 })
                 vGrad.Parent = valSlider
 
+                -- Small preview cube showing exact picked color inside the color picker UI
+                local previewCube = Instance.new("Frame")
+                previewCube.Name = "PickedColorCube"
+                previewCube.Size = UDim2.new(0, 34, 0, 34)
+                previewCube.Position = UDim2.new(0, 155, 0, 28)
+                previewCube.BackgroundColor3 = curCol
+                previewCube.BorderSizePixel = 0
+                previewCube.ZIndex = 57
+                previewCube.Parent = pop
+                corner(previewCube, 5)
+                stroke(previewCube, Palette.Text, 1.5)
+
+                local hexLbl = Instance.new("TextLabel")
+                hexLbl.Size = UDim2.new(0, 72, 0, 16)
+                hexLbl.Position = UDim2.new(0, 136, 0, 68)
+                hexLbl.BackgroundTransparency = 1
+                hexLbl.Text = "#FFFFFF"
+                hexLbl.TextColor3 = Palette.Text
+                hexLbl.Font = Enum.Font.Code
+                hexLbl.TextSize = 10
+                hexLbl.TextXAlignment = Enum.TextXAlignment.Center
+                hexLbl.ZIndex = 57
+                hexLbl.Parent = pop
+
+                local rgbLbl = Instance.new("TextLabel")
+                rgbLbl.Size = UDim2.new(0, 72, 0, 28)
+                rgbLbl.Position = UDim2.new(0, 136, 0, 86)
+                rgbLbl.BackgroundTransparency = 1
+                rgbLbl.Text = "255,255,255"
+                rgbLbl.TextColor3 = Palette.MutedText
+                rgbLbl.Font = Enum.Font.Code
+                rgbLbl.TextSize = 9
+                rgbLbl.TextXAlignment = Enum.TextXAlignment.Center
+                rgbLbl.ZIndex = 57
+                rgbLbl.Parent = pop
+
                 local swatchStrip = Instance.new("Frame")
                 swatchStrip.Size = UDim2.new(1, -20, 0, 16)
-                swatchStrip.Position = UDim2.new(0, 10, 0, 132)
+                swatchStrip.Position = UDim2.new(0, 10, 0, 140)
                 swatchStrip.BackgroundTransparency = 1
                 swatchStrip.ZIndex = 56
                 swatchStrip.Parent = pop
@@ -4578,13 +4614,33 @@ function LinoriaStyleUI:CreateWindow(opts)
                 local pickingWheel, pickingVal = false, false
 
                 local function refreshColor(emit)
-                    curCol = Color3.fromHSV(math.clamp(h, 0, 1), math.clamp(s, 0, 1), math.clamp(v, 0, 1))
+                    local ch = math.clamp(h, 0, 1)
+                    local cs = math.clamp(s, 0, 1)
+                    local cv = math.clamp(v, 0, 1)
+                    curCol = Color3.fromHSV(ch, cs, cv)
+
                     chip.BackgroundColor3 = curCol
-                    wGrad.Rotation = 0
+                    previewCube.BackgroundColor3 = curCol
+
+                    local r8 = math.floor(curCol.R * 255 + 0.5)
+                    local g8 = math.floor(curCol.G * 255 + 0.5)
+                    local b8 = math.floor(curCol.B * 255 + 0.5)
+                    hexLbl.Text = string.format("#%02X%02X%02X", r8, g8, b8)
+                    rgbLbl.Text = string.format("%d,%d,%d", r8, g8, b8)
+
+                    local pureHue = Color3.fromHSV(ch, 1, 1)
+                    vGrad.Color = ColorSequence.new({
+                        ColorSequenceKeypoint.new(0, pureHue),
+                        ColorSequenceKeypoint.new(0.5, Color3.new(1, 1, 1)),
+                        ColorSequenceKeypoint.new(1, Color3.new(0, 0, 0)),
+                    })
                     vGrad.Rotation = 90
-                    local rad = math.clamp(s, 0, 1) * 44
-                    local ang = h * math.pi * 2
+                    wGrad.Rotation = 0
+
+                    local rad = cs * 44
+                    local ang = ch * math.pi * 2
                     knob.Position = UDim2.fromOffset(48 + math.cos(ang) * rad, 48 + math.sin(ang) * rad)
+
                     if emit and type(callback) == "function" then
                         pcall(callback, curCol)
                     end
@@ -4594,7 +4650,7 @@ function LinoriaStyleUI:CreateWindow(opts)
 
                 for _, pc in ipairs(COLOR_PRESETS) do
                     local sb = Instance.new("TextButton")
-                    sb.Size = UDim2.new(0, 19, 1, 0)
+                    sb.Size = UDim2.new(0, 20, 1, 0)
                     sb.BackgroundColor3 = pc
                     sb.BorderSizePixel = 0
                     sb.Text = ""
@@ -4628,8 +4684,7 @@ function LinoriaStyleUI:CreateWindow(opts)
                     local px = math.clamp(ap.X + asz.X - popW, 8, gui.AbsoluteSize.X - popW - 8)
                     local py = math.clamp(ap.Y + asz.Y + 3, 8, gui.AbsoluteSize.Y - popH - 8)
                     pop.Position = UDim2.fromOffset(px, py)
-                    wGrad.Rotation = 0
-                    vGrad.Rotation = 90
+                    refreshColor(false)
                     isOpen = true
                     pop.Visible = true
                     Runtime.CloseActiveDropdown = closePicker
