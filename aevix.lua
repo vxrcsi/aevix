@@ -273,6 +273,19 @@ local State = {
     ViewmodelColor = Color3.fromRGB(130, 190, 255),
     ViewmodelTransp = 0,
 
+    -- Skinchanger
+    SkinEnabled = false,
+    SkinWear = "Factory New",
+    SkinPreset = "Obsidian Pulse",
+    SkinAssetId = "",
+    SkinMaterial = "SmoothPlastic",
+    SkinTint = Color3.fromRGB(148, 86, 255),
+    SkinReflectance = 0.15,
+    SkinTransparency = 0,
+    SkinApplyViewmodel = true,
+    SkinApplyCharacter = true,
+    SkinSyncGloves = true,
+
     -- Menu UI
     MenuCursorEnabled = true,
 
@@ -318,6 +331,13 @@ local Runtime = {
     NeedRestoreFirstPerson = false,
     LastThirdPersonActive = false,
     HiddenViewmodelParts = {},
+    SkinPartBackups = {},
+    SkinTextureBackups = {},
+    SkinSurfaceBackups = {},
+    SkinCreatedDecals = {},
+    SkinCreatedSurfaces = {},
+    SkinAppliedModels = {},
+    LastSkinScanAt = 0,
     CursorOuterRing = nil,
     CursorInnerRing = nil,
     CursorCenterOutline = nil,
@@ -982,6 +1002,490 @@ local function stepInstantReload()
                 eq.ReloadDuration = 0.02
             end
         end)
+    end
+end
+
+local function isHandOrArmPart(part)
+    if not part or not part:IsA("BasePart") then
+        return false
+    end
+    local n = string.lower(part.Name)
+    if string.find(n, "arm", 1, true) or string.find(n, "hand", 1, true) or string.find(n, "glove", 1, true) or string.find(n, "sleeve", 1, true) then
+        return true
+    end
+    local anc = part:FindFirstAncestorOfClass("Model")
+    if anc then
+        local an = string.lower(anc.Name)
+        if string.find(an, "arm", 1, true) or string.find(an, "hand", 1, true) or string.find(an, "glove", 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+--// Skinchanger System
+local SKIN_PRESETS = {
+    ["Obsidian Pulse"] = {
+        Material = "Metal",
+        Color = Color3.fromRGB(148, 86, 255),
+        Reflectance = 0.25,
+        TextureId = "",
+    },
+    ["Crimson Viper"] = {
+        Material = "SmoothPlastic",
+        Color = Color3.fromRGB(220, 48, 68),
+        Reflectance = 0.18,
+        TextureId = "",
+    },
+    ["Arctic Chrome"] = {
+        Material = "Metal",
+        Color = Color3.fromRGB(215, 232, 255),
+        Reflectance = 0.55,
+        TextureId = "",
+    },
+    ["Cyber Neon"] = {
+        Material = "Neon",
+        Color = Color3.fromRGB(80, 235, 255),
+        Reflectance = 0.10,
+        TextureId = "",
+    },
+    ["Gold Damascus"] = {
+        Material = "Metal",
+        Color = Color3.fromRGB(245, 192, 65),
+        Reflectance = 0.42,
+        TextureId = "",
+    },
+    ["Custom Asset"] = {
+        Material = nil,
+        Color = nil,
+        Reflectance = nil,
+        TextureId = "CUSTOM",
+    },
+}
+
+local function normalizeAssetId(raw)
+    if type(raw) ~= "string" then
+        return ""
+    end
+    local trimmed = string.match(raw, "^%s*(.-)%s*$") or ""
+    if trimmed == "" then
+        return ""
+    end
+    if string.sub(trimmed, 1, 13) == "rbxassetid://" or string.sub(trimmed, 1, 8) == "http://" or string.sub(trimmed, 1, 9) == "https://" then
+        return trimmed
+    end
+    local digits = string.match(trimmed, "%d+")
+    if digits then
+        return "rbxassetid://" .. digits
+    end
+    return trimmed
+end
+
+local function isSkinCandidatePart(part)
+    if not part or not part:IsA("BasePart") then
+        return false
+    end
+    if part.Name == "HumanoidRootPart" or part.Name == "CollisionCapsule" then
+        return false
+    end
+    if isHandOrArmPart(part) then
+        return false
+    end
+    return true
+end
+
+local function restoreSkinModel(model)
+    for i = #Runtime.SkinCreatedDecals, 1, -1 do
+        local dec = Runtime.SkinCreatedDecals[i]
+        if not dec or not dec.Parent or dec.Parent == model or (model and dec:IsDescendantOf(model)) then
+            pcall(function()
+                if dec and dec.Parent then
+                    dec:Destroy()
+                end
+            end)
+            table.remove(Runtime.SkinCreatedDecals, i)
+        end
+    end
+
+    for i = #Runtime.SkinCreatedSurfaces, 1, -1 do
+        local surf = Runtime.SkinCreatedSurfaces[i]
+        if not surf or not surf.Parent or surf.Parent == model or (model and surf:IsDescendantOf(model)) then
+            pcall(function()
+                if surf and surf.Parent then
+                    surf:Destroy()
+                end
+            end)
+            table.remove(Runtime.SkinCreatedSurfaces, i)
+        end
+    end
+
+    for part, backup in pairs(Runtime.SkinPartBackups) do
+        if backup.Owner == model or not part.Parent then
+            if part.Parent then
+                pcall(function()
+                    part.Material = backup.Material
+                    part.Color = backup.Color
+                    part.Reflectance = backup.Reflectance
+                    if backup.Transparency ~= nil then
+                        part.Transparency = backup.Transparency
+                    end
+                end)
+            end
+            Runtime.SkinPartBackups[part] = nil
+        end
+    end
+
+    for tex, info in pairs(Runtime.SkinTextureBackups) do
+        if info.Owner == model or not tex.Parent then
+            if tex.Parent then
+                pcall(function()
+                    if info.Texture ~= nil then
+                        tex.Texture = info.Texture
+                    end
+                    if info.Color3 ~= nil then
+                        tex.Color3 = info.Color3
+                    end
+                end)
+            end
+            Runtime.SkinTextureBackups[tex] = nil
+        end
+    end
+
+    for surf, info in pairs(Runtime.SkinSurfaceBackups) do
+        if info.Owner == model or not surf.Parent then
+            if surf and surf.Parent and info.OrigParent and info.OrigParent.Parent then
+                pcall(function()
+                    surf.Parent = info.OrigParent
+                end)
+            end
+            Runtime.SkinSurfaceBackups[surf] = nil
+        end
+    end
+
+    pcall(function()
+        if model and model.Parent then
+            model:SetAttribute("SkinApplied", nil)
+        end
+    end)
+    Runtime.SkinAppliedModels[model] = nil
+end
+
+local function restoreAllSkins()
+    for i = #Runtime.SkinCreatedDecals, 1, -1 do
+        local dec = Runtime.SkinCreatedDecals[i]
+        if dec and dec.Parent then
+            pcall(function()
+                dec:Destroy()
+            end)
+        end
+        table.remove(Runtime.SkinCreatedDecals, i)
+    end
+
+    for i = #Runtime.SkinCreatedSurfaces, 1, -1 do
+        local surf = Runtime.SkinCreatedSurfaces[i]
+        if surf and surf.Parent then
+            pcall(function()
+                surf:Destroy()
+            end)
+        end
+        table.remove(Runtime.SkinCreatedSurfaces, i)
+    end
+
+    for part, backup in pairs(Runtime.SkinPartBackups) do
+        if part and part.Parent then
+            pcall(function()
+                part.Material = backup.Material
+                part.Color = backup.Color
+                part.Reflectance = backup.Reflectance
+                if backup.Transparency ~= nil then
+                    part.Transparency = backup.Transparency
+                end
+            end)
+        end
+        Runtime.SkinPartBackups[part] = nil
+    end
+
+    for tex, info in pairs(Runtime.SkinTextureBackups) do
+        if tex and tex.Parent then
+            pcall(function()
+                if info.Texture ~= nil then
+                    tex.Texture = info.Texture
+                end
+                if info.Color3 ~= nil then
+                    tex.Color3 = info.Color3
+                end
+            end)
+        end
+        Runtime.SkinTextureBackups[tex] = nil
+    end
+
+    for surf, info in pairs(Runtime.SkinSurfaceBackups) do
+        if surf and surf.Parent and info.OrigParent and info.OrigParent.Parent then
+            pcall(function()
+                surf.Parent = info.OrigParent
+            end)
+        end
+        Runtime.SkinSurfaceBackups[surf] = nil
+    end
+
+    for m in pairs(Runtime.SkinAppliedModels) do
+        pcall(function()
+            if m and m.Parent then
+                m:SetAttribute("SkinApplied", nil)
+            end
+        end)
+    end
+    table.clear(Runtime.SkinAppliedModels)
+end
+
+local function resolveSkinParams()
+    local preset = SKIN_PRESETS[State.SkinPreset]
+    local matName = State.SkinMaterial
+    local col = State.SkinTint
+    local refl = State.SkinReflectance or 0.15
+    local assetUrl = normalizeAssetId(State.SkinAssetId)
+
+    if preset and preset.TextureId ~= "CUSTOM" then
+        if matName == "Custom" or matName == nil then
+            matName = preset.Material
+        end
+        if col == nil then
+            col = preset.Color
+        end
+        if refl == nil then
+            refl = preset.Reflectance or 0
+        end
+    end
+
+    local matEnum = Enum.Material[matName] or Enum.Material.SmoothPlastic
+    return matEnum, col or Color3.fromRGB(255, 255, 255), math.clamp(refl, 0, 1), assetUrl
+end
+
+local function findAssetSurfaceAppearance(modelName, partName)
+    local assetsFolder = ReplicatedStorage:FindFirstChild("Assets")
+    local skinsFolder = assetsFolder and assetsFolder:FindFirstChild("Skins")
+    if not skinsFolder then
+        return nil
+    end
+    local weaponSkins = skinsFolder:FindFirstChild(modelName)
+    if not weaponSkins then
+        return nil
+    end
+    local skinNode = weaponSkins:FindFirstChild(State.SkinPreset)
+    if not skinNode then
+        return nil
+    end
+    local wearNode = skinNode:FindFirstChild("Camera") and skinNode.Camera:FindFirstChild(State.SkinWear or "Factory New")
+    if not wearNode then
+        return nil
+    end
+    local candidate = wearNode:FindFirstChild(partName)
+    if candidate and candidate:IsA("SurfaceAppearance") then
+        return candidate
+    end
+    return wearNode:FindFirstChildWhichIsA("SurfaceAppearance", true)
+end
+
+local function applySkinToTargetModel(model, matEnum, col, refl, assetUrl)
+    if not model or not model.Parent then
+        return
+    end
+
+    local skinSig = string.format("%s|%s|%s|%.2f|%.2f|%s", tostring(State.SkinPreset), tostring(State.SkinWear), tostring(matEnum), refl, State.SkinTransparency or 0, assetUrl)
+    local alreadyApplied = (model:GetAttribute("SkinApplied") == skinSig) and Runtime.SkinAppliedModels[model]
+
+    for _, desc in ipairs(model:GetDescendants()) do
+        if isSkinCandidatePart(desc) then
+            local existing = Runtime.SkinPartBackups[desc]
+            if not existing then
+                Runtime.SkinPartBackups[desc] = {
+                    Owner = model,
+                    Material = desc.Material,
+                    Color = desc.Color,
+                    Reflectance = desc.Reflectance,
+                    Transparency = desc.Transparency,
+                }
+                existing = Runtime.SkinPartBackups[desc]
+            end
+
+            pcall(function()
+                desc.Material = matEnum
+                desc.Color = col
+                desc.Reflectance = refl
+                if (State.SkinTransparency or 0) > 0.005 then
+                    desc.Transparency = math.clamp(math.max(existing.Transparency or 0, State.SkinTransparency), 0, 0.92)
+                else
+                    desc.Transparency = existing.Transparency
+                end
+            end)
+
+            local templateSurf = findAssetSurfaceAppearance(model.Name, desc.Name)
+            if templateSurf then
+                for _, child in ipairs(desc:GetChildren()) do
+                    if child:IsA("SurfaceAppearance") and child.Name ~= "aevix_SkinSurface" then
+                        if not Runtime.SkinSurfaceBackups[child] then
+                            Runtime.SkinSurfaceBackups[child] = { Owner = model, OrigParent = desc }
+                        end
+                        pcall(function()
+                            child.Parent = nil
+                        end)
+                    end
+                end
+                local curSurf = desc:FindFirstChild("aevix_SkinSurface")
+                if not curSurf then
+                    local okClone, cloned = pcall(function()
+                        local s = templateSurf:Clone()
+                        s.Name = "aevix_SkinSurface"
+                        s.Parent = desc
+                        return s
+                    end)
+                    if okClone and cloned then
+                        table.insert(Runtime.SkinCreatedSurfaces, cloned)
+                    end
+                end
+            end
+
+            if assetUrl ~= "" then
+                local existingDec = desc:FindFirstChild("aevix_SkinDecal")
+                if not existingDec then
+                    local okDec, dec = pcall(function()
+                        local d = Instance.new("Texture")
+                        d.Name = "aevix_SkinDecal"
+                        d.Face = Enum.NormalId.Front
+                        d.Texture = assetUrl
+                        d.Color3 = col
+                        d.Parent = desc
+                        return d
+                    end)
+                    if okDec and dec then
+                        table.insert(Runtime.SkinCreatedDecals, dec)
+                    end
+                else
+                    pcall(function()
+                        existingDec.Texture = assetUrl
+                        existingDec.Color3 = col
+                    end)
+                end
+            elseif alreadyApplied then
+                local existingDec = desc:FindFirstChild("aevix_SkinDecal")
+                if existingDec then
+                    pcall(function()
+                        existingDec:Destroy()
+                    end)
+                end
+            end
+        elseif desc:IsA("Texture") or desc:IsA("Decal") then
+            if desc.Name ~= "aevix_SkinDecal" then
+                local tInfo = Runtime.SkinTextureBackups[desc]
+                if not tInfo then
+                    Runtime.SkinTextureBackups[desc] = {
+                        Owner = model,
+                        Texture = desc.Texture,
+                        Color3 = desc.Color3,
+                    }
+                    tInfo = Runtime.SkinTextureBackups[desc]
+                end
+                pcall(function()
+                    if assetUrl ~= "" then
+                        desc.Texture = assetUrl
+                    end
+                    desc.Color3 = col
+                end)
+            end
+        end
+    end
+
+    if State.SkinSyncGloves then
+        local cam = Workspace.CurrentCamera
+        local gloveSurf = findAssetSurfaceAppearance("Sports Gloves", "Glove") or findAssetSurfaceAppearance("CT Glove", "Glove") or findAssetSurfaceAppearance("T Glove", "Glove")
+        if cam and gloveSurf then
+            for _, obj in ipairs(cam:GetChildren()) do
+                for _, sideName in ipairs({ "Left Arm", "Right Arm" }) do
+                    local arm = obj:FindFirstChild(sideName)
+                    local glovePart = arm and arm:FindFirstChild("Glove")
+                    if glovePart and glovePart:IsA("BasePart") then
+                        for _, gChild in ipairs(glovePart:GetChildren()) do
+                            if gChild:IsA("SurfaceAppearance") and gChild.Name ~= "aevix_SkinSurface" then
+                                if not Runtime.SkinSurfaceBackups[gChild] then
+                                    Runtime.SkinSurfaceBackups[gChild] = { Owner = model, OrigParent = glovePart }
+                                end
+                                pcall(function()
+                                    gChild.Parent = nil
+                                end)
+                            end
+                        end
+                        if not glovePart:FindFirstChild("aevix_SkinSurface") then
+                            local okG, clonedG = pcall(function()
+                                local s = gloveSurf:Clone()
+                                s.Name = "aevix_SkinSurface"
+                                s.Parent = glovePart
+                                return s
+                            end)
+                            if okG and clonedG then
+                                table.insert(Runtime.SkinCreatedSurfaces, clonedG)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    pcall(function()
+        model:SetAttribute("SkinApplied", skinSig)
+    end)
+    Runtime.SkinAppliedModels[model] = true
+end
+
+local function stepSkinchanger()
+    if not State.SkinEnabled or State.Unloaded then
+        if next(Runtime.SkinAppliedModels) ~= nil or next(Runtime.SkinPartBackups) ~= nil or next(Runtime.SkinCreatedSurfaces) ~= nil then
+            restoreAllSkins()
+        end
+        return
+    end
+
+    local now = os.clock()
+    if (now - (Runtime.LastSkinScanAt or 0)) < 0.15 then
+        return
+    end
+    Runtime.LastSkinScanAt = now
+
+    local matEnum, col, refl, assetUrl = resolveSkinParams()
+    local activeModels = {}
+
+    if State.SkinApplyViewmodel then
+        local cam = Workspace.CurrentCamera
+        if cam then
+            for _, child in ipairs(cam:GetChildren()) do
+                if child:IsA("Model") then
+                    activeModels[child] = true
+                    applySkinToTargetModel(child, matEnum, col, refl, assetUrl)
+                end
+            end
+        end
+    end
+
+    if State.SkinApplyCharacter then
+        local lc = getLocalCharacterModel()
+        if lc and isModelAlive(lc, LocalPlayer) then
+            for _, child in ipairs(lc:GetChildren()) do
+                if child:IsA("Tool") or (child:IsA("Model") and not isHandOrArmPart(child)) then
+                    activeModels[child] = true
+                    applySkinToTargetModel(child, matEnum, col, refl, assetUrl)
+                end
+            end
+        end
+    end
+
+    local toClean = {}
+    for m in pairs(Runtime.SkinAppliedModels) do
+        if not activeModels[m] then
+            table.insert(toClean, m)
+        end
+    end
+    for _, m in ipairs(toClean) do
+        restoreSkinModel(m)
     end
 end
 
@@ -3158,24 +3662,6 @@ local function applyModelMaterialAndChams(model, cfg, forceTransp)
     Runtime.VisualAppliedModels[model] = true
 end
 
-local function isHandOrArmPart(part)
-    if not part or not part:IsA("BasePart") then
-        return false
-    end
-    local n = string.lower(part.Name)
-    if string.find(n, "arm", 1, true) or string.find(n, "hand", 1, true) or string.find(n, "glove", 1, true) or string.find(n, "sleeve", 1, true) then
-        return true
-    end
-    local anc = part:FindFirstAncestorOfClass("Model")
-    if anc then
-        local an = string.lower(anc.Name)
-        if string.find(an, "arm", 1, true) or string.find(an, "hand", 1, true) or string.find(an, "glove", 1, true) then
-            return true
-        end
-    end
-    return false
-end
-
 local function applyHandsAndWeaponChams(cam, _, tpNow)
     if not cam then
         return
@@ -3598,6 +4084,7 @@ end
 local function stepOtherFeatures()
     local cam = Workspace.CurrentCamera
     stepVisuals()
+    stepSkinchanger()
     stepInstantReload()
     pollKillLogs()
 
@@ -3705,7 +4192,7 @@ local function updateMenuCursor(isMenuVisible)
     end
 end
 
---// Linoria-Style Two-Column Groupbox UI Library (aevix)
+--// Two-Column Groupbox UI Library
 local LinoriaStyleUI = {}
 
 local Palette = {
@@ -3727,6 +4214,7 @@ local WIN_SIZE = UDim2.new(0, 680, 0, 460)
 local WIN_POS = UDim2.new(0.5, -340, 0.5, -230)
 local MIN_WIN_SIZE = UDim2.new(0, 260, 0, 34)
 local CHAM_MATERIALS = { "ForceField", "Neon", "Glass", "Metal", "SmoothPlastic" }
+local SKIN_WEAR_OPTIONS = { "Factory New", "Minimal Wear", "Field-Tested", "Well-Worn", "Battle-Scarred" }
 
 local COLOR_PRESETS = {
     Color3.fromRGB(255, 255, 255),
@@ -3788,19 +4276,19 @@ end
 
 function LinoriaStyleUI:CreateWindow(opts)
     opts = opts or {}
-    local titleStr = opts.Title or "aevix  //  linoria layout"
+    local titleStr = opts.Title or "aevix  //  overlay"
     local parent = resolveGuiParent()
     if not parent then
         return nil
     end
 
-    local old = parent:FindFirstChild("aevix_LinoriaUI")
+    local old = parent:FindFirstChild("aevix_OverlayUI")
     if old then
         old:Destroy()
     end
 
     local gui = Instance.new("ScreenGui")
-    gui.Name = "aevix_LinoriaUI"
+    gui.Name = "aevix_OverlayUI"
     gui.ResetOnSpawn = false
     gui.IgnoreGuiInset = true
     gui.DisplayOrder = 100
@@ -3999,13 +4487,13 @@ function LinoriaStyleUI:CreateWindow(opts)
     function winObj:AddTab(tabName)
         local tabBtn = Instance.new("TextButton")
         tabBtn.Name = tabName .. "_Tab"
-        tabBtn.Size = UDim2.new(0, 96, 1, -6)
+        tabBtn.Size = UDim2.new(0, 92, 1, -6)
         tabBtn.BackgroundColor3 = Palette.ControlBg
         tabBtn.BackgroundTransparency = 1
         tabBtn.Text = tabName
         tabBtn.TextColor3 = Palette.MutedText
         tabBtn.Font = Enum.Font.Code
-        tabBtn.TextSize = 12
+        tabBtn.TextSize = 11
         tabBtn.AutoButtonColor = false
         tabBtn.ZIndex = 4
         tabBtn.Parent = tabBar
@@ -4421,6 +4909,54 @@ function LinoriaStyleUI:CreateWindow(opts)
                 end)
             end
 
+            function gbAPI:AddInput(label, placeholder, defaultText, callback)
+                local holder = Instance.new("Frame")
+                holder.Size = UDim2.new(1, 0, 0, 38)
+                holder.BackgroundTransparency = 1
+                holder.ZIndex = 7
+                holder.Parent = items
+
+                local lbl = Instance.new("TextLabel")
+                lbl.Size = UDim2.new(1, 0, 0, 14)
+                lbl.BackgroundTransparency = 1
+                lbl.Text = label
+                lbl.TextColor3 = Palette.MutedText
+                lbl.Font = Enum.Font.Code
+                lbl.TextSize = 11
+                lbl.TextXAlignment = Enum.TextXAlignment.Left
+                lbl.ZIndex = 8
+                lbl.Parent = holder
+
+                local boxIn = Instance.new("TextBox")
+                boxIn.Size = UDim2.new(1, 0, 0, 22)
+                boxIn.Position = UDim2.new(0, 0, 0, 15)
+                boxIn.BackgroundColor3 = Palette.ControlBg
+                boxIn.BorderSizePixel = 0
+                boxIn.Text = tostring(defaultText or "")
+                boxIn.PlaceholderText = tostring(placeholder or "")
+                boxIn.PlaceholderColor3 = Palette.MutedText
+                boxIn.TextColor3 = Palette.Text
+                boxIn.Font = Enum.Font.Code
+                boxIn.TextSize = 11
+                boxIn.TextXAlignment = Enum.TextXAlignment.Left
+                boxIn.ClearTextOnFocus = false
+                boxIn.ZIndex = 8
+                boxIn.Parent = holder
+                corner(boxIn, 3)
+                stroke(boxIn, Palette.Border, 1)
+
+                local pad = Instance.new("UIPadding")
+                pad.PaddingLeft = UDim.new(0, 6)
+                pad.PaddingRight = UDim.new(0, 6)
+                pad.Parent = boxIn
+
+                boxIn.FocusLost:Connect(function()
+                    if type(callback) == "function" then
+                        pcall(callback, boxIn.Text)
+                    end
+                end)
+            end
+
             function gbAPI:AddColorPicker(label, defaultCol, callback)
                 local curCol = safeTypeof(defaultCol) == "Color3" and defaultCol or Color3.fromRGB(255, 255, 255)
                 local h, s, v = Color3.toHSV(curCol)
@@ -4563,7 +5099,6 @@ function LinoriaStyleUI:CreateWindow(opts)
                 })
                 vGrad.Parent = valSlider
 
-                -- Small preview cube showing exact picked color inside the color picker UI
                 local previewCube = Instance.new("Frame")
                 previewCube.Name = "PickedColorCube"
                 previewCube.Size = UDim2.new(0, 34, 0, 34)
@@ -4808,6 +5343,7 @@ local function unloadAevix()
     if type(Runtime.CloseActiveDropdown) == "function" then
         pcall(Runtime.CloseActiveDropdown)
     end
+    pcall(restoreAllSkins)
     pcall(restoreAllVisuals)
     pcall(function()
         RunService:UnbindFromRenderStep("aevix_Aimbot")
@@ -4902,7 +5438,7 @@ addConnection(RunService.RenderStepped:Connect(function()
 end))
 
 local Window = LinoriaStyleUI:CreateWindow({
-    Title = "aevix  //  linoria overlay",
+    Title = "aevix  //  overlay",
 })
 Runtime.Window = Window
 
@@ -4961,6 +5497,82 @@ if Window then
     ChamsBox:AddToggle("Custom FOV", State.FOVEnabled, function(v) State.FOVEnabled = v end)
     ChamsBox:AddSlider("FOV Value", 60, 120, State.CustomFOV, function(v) State.CustomFOV = v end)
     ChamsBox:AddToggle("Third Person", State.ThirdPersonEnabled, function(v) State.ThirdPersonEnabled = v end)
+
+    -- Skinchanger Tab
+    local SkinsTab = Window:AddTab("Skins")
+    local SkinMainBox = SkinsTab:AddLeftGroupbox("Skinchanger")
+    SkinMainBox:AddToggle("Enable Skinchanger", State.SkinEnabled, function(v)
+        State.SkinEnabled = v
+        Runtime.LastSkinScanAt = 0
+        if not v then
+            restoreAllSkins()
+        end
+    end)
+    SkinMainBox:AddDropdown(
+        "Skin Preset",
+        { "Obsidian Pulse", "Crimson Viper", "Arctic Chrome", "Cyber Neon", "Gold Damascus", "Custom Asset" },
+        State.SkinPreset,
+        function(v)
+            State.SkinPreset = v
+            local p = SKIN_PRESETS[v]
+            if p and p.Color then
+                State.SkinTint = p.Color
+            end
+            if p and p.Material then
+                State.SkinMaterial = p.Material
+            end
+            if p and p.Reflectance ~= nil then
+                State.SkinReflectance = p.Reflectance
+            end
+            Runtime.LastSkinScanAt = 0
+        end
+    )
+    SkinMainBox:AddDropdown("Wear", SKIN_WEAR_OPTIONS, State.SkinWear, function(v)
+        State.SkinWear = v
+        Runtime.LastSkinScanAt = 0
+    end)
+    SkinMainBox:AddInput("Texture / Decal Asset ID", "rbxassetid:// or ID", State.SkinAssetId, function(txt)
+        State.SkinAssetId = txt or ""
+        Runtime.LastSkinScanAt = 0
+    end)
+    SkinMainBox:AddToggle("Apply To Viewmodel", State.SkinApplyViewmodel, function(v)
+        State.SkinApplyViewmodel = v
+        Runtime.LastSkinScanAt = 0
+    end)
+    SkinMainBox:AddToggle("Apply To Equipped Tool", State.SkinApplyCharacter, function(v)
+        State.SkinApplyCharacter = v
+        Runtime.LastSkinScanAt = 0
+    end)
+    SkinMainBox:AddToggle("Sync Glove Surface", State.SkinSyncGloves, function(v)
+        State.SkinSyncGloves = v
+        Runtime.LastSkinScanAt = 0
+    end)
+
+    local SkinStyleBox = SkinsTab:AddRightGroupbox("Surface & Finish")
+    SkinStyleBox:AddDropdown("Finish Material", CHAM_MATERIALS, State.SkinMaterial, function(v)
+        State.SkinMaterial = v
+        Runtime.LastSkinScanAt = 0
+    end)
+    SkinStyleBox:AddColorPicker("Skin Tint", State.SkinTint, function(c)
+        State.SkinTint = c
+        Runtime.LastSkinScanAt = 0
+    end)
+    SkinStyleBox:AddSlider("Reflectance", 0, 1, State.SkinReflectance, function(v)
+        State.SkinReflectance = v
+        Runtime.LastSkinScanAt = 0
+    end)
+    SkinStyleBox:AddSlider("Transparency", 0, 0.9, State.SkinTransparency, function(v)
+        State.SkinTransparency = v
+        Runtime.LastSkinScanAt = 0
+    end)
+    SkinStyleBox:AddButton("Force Refresh Skins", function()
+        Runtime.LastSkinScanAt = 0
+        pcall(stepSkinchanger)
+    end)
+    SkinStyleBox:AddButton("Clear Applied Skins", function()
+        restoreAllSkins()
+        Runtime.LastSkinScanAt = 0
+    end)
 
     -- Movement Tab
     local MovementTab = Window:AddTab("Movement")
@@ -5099,3 +5711,4 @@ if Window then
 end
 
 pushDebugLog("INIT", "aevix initialized.")
+print("aevix initialized")
