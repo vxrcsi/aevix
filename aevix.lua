@@ -275,6 +275,7 @@ local State = {
 
     -- Skinchanger
     SkinEnabled = false,
+    SkinWeapon = "All",
     SkinWear = "Factory New",
     SkinPreset = "Obsidian Pulse",
     SkinAssetId = "",
@@ -282,6 +283,7 @@ local State = {
     SkinTint = Color3.fromRGB(148, 86, 255),
     SkinReflectance = 0.15,
     SkinTransparency = 0,
+    SkinOverrideFinish = false,
     SkinApplyViewmodel = true,
     SkinApplyCharacter = true,
     SkinSyncGloves = true,
@@ -1024,6 +1026,22 @@ local function isHandOrArmPart(part)
 end
 
 --// Skinchanger System
+local REAL_SKIN_NAMES = {
+    "Obsidian Pulse",
+    "Crimson Viper",
+    "Arctic Chrome",
+    "Cyber Neon",
+    "Gold Damascus",
+    "Dragon Lore",
+    "Printstream",
+    "Asiimov",
+    "Neon Rider",
+    "Wild Lotus",
+    "Fade",
+    "Doppler",
+    "Custom Asset",
+}
+
 local SKIN_PRESETS = {
     ["Obsidian Pulse"] = {
         Material = "Metal",
@@ -1062,6 +1080,52 @@ local SKIN_PRESETS = {
         TextureId = "CUSTOM",
     },
 }
+
+local function collectSkinNames()
+    local list = {}
+    local seen = {}
+    local assetsFolder = ReplicatedStorage:FindFirstChild("Assets")
+    local skinsFolder = assetsFolder and assetsFolder:FindFirstChild("Skins")
+    if skinsFolder then
+        for _, weaponFolder in ipairs(skinsFolder:GetChildren()) do
+            for _, skinNode in ipairs(weaponFolder:GetChildren()) do
+                if not seen[skinNode.Name] then
+                    seen[skinNode.Name] = true
+                    table.insert(list, skinNode.Name)
+                end
+            end
+        end
+        table.sort(list)
+    end
+    for _, name in ipairs(REAL_SKIN_NAMES) do
+        if not seen[name] then
+            seen[name] = true
+            table.insert(list, name)
+        end
+    end
+    return list
+end
+
+local function collectSkinWeaponNames()
+    local list = { "All" }
+    local seen = { All = true }
+    local assetsFolder = ReplicatedStorage:FindFirstChild("Assets")
+    local skinsFolder = assetsFolder and assetsFolder:FindFirstChild("Skins")
+    if skinsFolder then
+        local dynamic = {}
+        for _, weaponFolder in ipairs(skinsFolder:GetChildren()) do
+            if not seen[weaponFolder.Name] then
+                seen[weaponFolder.Name] = true
+                table.insert(dynamic, weaponFolder.Name)
+            end
+        end
+        table.sort(dynamic)
+        for _, w in ipairs(dynamic) do
+            table.insert(list, w)
+        end
+    end
+    return list
+end
 
 local function normalizeAssetId(raw)
     if type(raw) ~= "string" then
@@ -1290,8 +1354,21 @@ local function applySkinToTargetModel(model, matEnum, col, refl, assetUrl)
     if not model or not model.Parent then
         return
     end
+    if State.SkinWeapon and State.SkinWeapon ~= "All" and model.Name ~= State.SkinWeapon then
+        return
+    end
 
-    local skinSig = string.format("%s|%s|%s|%.2f|%.2f|%s", tostring(State.SkinPreset), tostring(State.SkinWear), tostring(matEnum), refl, State.SkinTransparency or 0, assetUrl)
+    local skinSig = string.format(
+        "%s|%s|%s|%s|%.2f|%.2f|%s|%s",
+        tostring(State.SkinWeapon),
+        tostring(State.SkinPreset),
+        tostring(State.SkinWear),
+        tostring(matEnum),
+        refl,
+        State.SkinTransparency or 0,
+        tostring(State.SkinOverrideFinish),
+        assetUrl
+    )
     local alreadyApplied = (model:GetAttribute("SkinApplied") == skinSig) and Runtime.SkinAppliedModels[model]
 
     for _, desc in ipairs(model:GetDescendants()) do
@@ -1308,10 +1385,20 @@ local function applySkinToTargetModel(model, matEnum, col, refl, assetUrl)
                 existing = Runtime.SkinPartBackups[desc]
             end
 
+            local templateSurf = findAssetSurfaceAppearance(model.Name, desc.Name)
+            local hasRealSurface = (templateSurf ~= nil) or (desc:FindFirstChildOfClass("SurfaceAppearance") ~= nil)
+            local forceFinish = State.SkinOverrideFinish or (not hasRealSurface)
+
             pcall(function()
-                desc.Material = matEnum
-                desc.Color = col
-                desc.Reflectance = refl
+                if forceFinish then
+                    desc.Material = matEnum
+                    desc.Color = col
+                    desc.Reflectance = refl
+                else
+                    desc.Material = existing.Material
+                    desc.Color = existing.Color
+                    desc.Reflectance = existing.Reflectance
+                end
                 if (State.SkinTransparency or 0) > 0.005 then
                     desc.Transparency = math.clamp(math.max(existing.Transparency or 0, State.SkinTransparency), 0, 0.92)
                 else
@@ -1319,7 +1406,6 @@ local function applySkinToTargetModel(model, matEnum, col, refl, assetUrl)
                 end
             end)
 
-            local templateSurf = findAssetSurfaceAppearance(model.Name, desc.Name)
             if templateSurf then
                 for _, child in ipairs(desc:GetChildren()) do
                     if child:IsA("SurfaceAppearance") and child.Name ~= "aevix_SkinSurface" then
@@ -1389,7 +1475,9 @@ local function applySkinToTargetModel(model, matEnum, col, refl, assetUrl)
                     if assetUrl ~= "" then
                         desc.Texture = assetUrl
                     end
-                    desc.Color3 = col
+                    if State.SkinOverrideFinish then
+                        desc.Color3 = col
+                    end
                 end)
             end
         end
@@ -1458,7 +1546,7 @@ local function stepSkinchanger()
         local cam = Workspace.CurrentCamera
         if cam then
             for _, child in ipairs(cam:GetChildren()) do
-                if child:IsA("Model") then
+                if child:IsA("Model") and (State.SkinWeapon == "All" or child.Name == State.SkinWeapon) then
                     activeModels[child] = true
                     applySkinToTargetModel(child, matEnum, col, refl, assetUrl)
                 end
@@ -1470,7 +1558,8 @@ local function stepSkinchanger()
         local lc = getLocalCharacterModel()
         if lc and isModelAlive(lc, LocalPlayer) then
             for _, child in ipairs(lc:GetChildren()) do
-                if child:IsA("Tool") or (child:IsA("Model") and not isHandOrArmPart(child)) then
+                if (child:IsA("Tool") or (child:IsA("Model") and not isHandOrArmPart(child)))
+                    and (State.SkinWeapon == "All" or child.Name == State.SkinWeapon) then
                     activeModels[child] = true
                     applySkinToTargetModel(child, matEnum, col, refl, assetUrl)
                 end
@@ -4824,11 +4913,16 @@ function LinoriaStyleUI:CreateWindow(opts)
                 chev.ZIndex = 9
                 chev.Parent = ddBtn
 
-                local popupH = #listOpts * 22 + 6
-                local popup = Instance.new("Frame")
+                local maxVisible = 8
+                local visibleCount = math.min(#listOpts, maxVisible)
+                local popupH = visibleCount * 22 + 6
+                local popup = Instance.new("ScrollingFrame")
                 popup.Size = UDim2.new(0, 160, 0, popupH)
                 popup.BackgroundColor3 = Palette.TopBar
                 popup.BorderSizePixel = 0
+                popup.ScrollBarThickness = 3
+                popup.ScrollBarImageColor3 = Palette.Accent
+                popup.CanvasSize = UDim2.new(0, 0, 0, #listOpts * 22 + 6)
                 popup.Visible = false
                 popup.ZIndex = 50
                 popup.Parent = gui
@@ -4873,7 +4967,7 @@ function LinoriaStyleUI:CreateWindow(opts)
                 local btns = {}
                 for _, itemVal in ipairs(listOpts) do
                     local ob = Instance.new("TextButton")
-                    ob.Size = UDim2.new(1, 0, 0, 20)
+                    ob.Size = UDim2.new(1, -6, 0, 20)
                     ob.BackgroundColor3 = (itemVal == chosen) and Palette.Accent or Palette.ControlBg
                     ob.BorderSizePixel = 0
                     ob.Text = tostring(itemVal)
@@ -5244,7 +5338,13 @@ function LinoriaStyleUI:CreateWindow(opts)
                 local function setFromVal(my)
                     local vp = valSlider.AbsolutePosition
                     local vs = valSlider.AbsoluteSize
-                    v = 1 - math.clamp((my - vp.Y) / math.max(1, vs.Y), 0, 1)
+                    local frac = math.clamp((my - vp.Y) / math.max(1, vs.Y), 0, 1)
+                    if frac <= 0.5 then
+                        v = 1
+                        s = math.clamp(frac * 2, 0, 1)
+                    else
+                        v = math.clamp(1 - ((frac - 0.5) * 2), 0, 1)
+                    end
                     refreshColor(true)
                 end
 
@@ -5501,6 +5601,8 @@ if Window then
     -- Skinchanger Tab
     local SkinsTab = Window:AddTab("Skins")
     local SkinMainBox = SkinsTab:AddLeftGroupbox("Skinchanger")
+    local skinNames = collectSkinNames()
+    local skinWeapons = collectSkinWeaponNames()
     SkinMainBox:AddToggle("Enable Skinchanger", State.SkinEnabled, function(v)
         State.SkinEnabled = v
         Runtime.LastSkinScanAt = 0
@@ -5508,9 +5610,13 @@ if Window then
             restoreAllSkins()
         end
     end)
+    SkinMainBox:AddDropdown("Weapon Filter", skinWeapons, State.SkinWeapon, function(v)
+        State.SkinWeapon = v
+        Runtime.LastSkinScanAt = 0
+    end)
     SkinMainBox:AddDropdown(
         "Skin Preset",
-        { "Obsidian Pulse", "Crimson Viper", "Arctic Chrome", "Cyber Neon", "Gold Damascus", "Custom Asset" },
+        skinNames,
         State.SkinPreset,
         function(v)
             State.SkinPreset = v
@@ -5549,6 +5655,10 @@ if Window then
     end)
 
     local SkinStyleBox = SkinsTab:AddRightGroupbox("Surface & Finish")
+    SkinStyleBox:AddToggle("Override Surface Finish", State.SkinOverrideFinish, function(v)
+        State.SkinOverrideFinish = v
+        Runtime.LastSkinScanAt = 0
+    end)
     SkinStyleBox:AddDropdown("Finish Material", CHAM_MATERIALS, State.SkinMaterial, function(v)
         State.SkinMaterial = v
         Runtime.LastSkinScanAt = 0
